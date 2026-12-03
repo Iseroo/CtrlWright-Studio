@@ -1,0 +1,6 @@
+"Reference","Value","Footprint","QUANTITY"
+"D1-D9","1N4148W","Diode_SMD:D_SOD-123","9"
+"DS1","GMT130 1.3in ST7789 240x240","ctrlwright:GMT130_ST7789_1x07","1"
+"ENC1","Encoder module","ctrlwright:EncoderModule_1x05","1"
+"SW1-SW9","MX","ctrlwright:SW_Kailh_HotSwap_MX_1u","9"
+"U1","ESP32-S3 Super Mini","ctrlwright:ESP32-S3-SuperMini","1"

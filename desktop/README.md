@@ -1,0 +1,59 @@
+# CtrlWright Studio (desktop app)
+
+Configures the pad and runs "PC actions". Nothing else needs to be installed to run it.
+
+## Ready-made files
+
+| File | Use |
+|---|---|
+| `release/CtrlWrightStudio-Portable-1.5.0.exe` | Portable: copy anywhere and double-click. |
+| `release/CtrlWrightStudio-Setup-1.5.0.exe` | Installer: Start-menu entry, uninstaller, optional "start with Windows". |
+
+Both are about 110 MB because they carry their own browser engine (Electron). Neither is code-signed, so Windows SmartScreen may ask "More info → Run anyway" the first time.
+
+Status: both files build and the app starts. 1.4.0 updated a real pad's firmware (2.5.0) over USB; 1.5.0 is not yet tried on the pad. It needs firmware 2.3 or later for pictures, profiles and now-playing, and 2.5.0 or later to update the pad's firmware from the app.
+
+## Using it
+
+1. Plug the pad in and press **Connect**. The Keys view stays locked until then. On connecting, the app reads everything from the pad: keys, sequences, pictures and the list of profiles.
+2. Click a key and change it. **Every change is saved to the pad straight away**; the bar at the top shows "Saving…" and then "All changes saved".
+3. **Undo / Redo** (the arrows, or Ctrl+Z / Ctrl+Y) step back and forth through the changes made since connecting. Undoing also updates the pad.
+4. **Profiles** live on the pad (four of them). Pick one in the bar at the top; the pencil renames it. Switching on the pad's own menu switches the app too.
+5. **PC actions** are kept on this computer: a key sends a name, the app starts a program, opens a file or website, or runs a command.
+6. **Pad & app**: where key presses go, forget Bluetooth pairings, **firmware update** (choose `firmware.bin`, the pad installs it and restarts, the app reconnects), backup to / restore from a file, a picture self-test, tray and autostart options.
+7. While connected, the app keeps the pad's clock right and tells it what Windows is playing (shown when the pad's top bar is set to "Now playing").
+
+
+## Building it yourself
+
+Needs Node.js only.
+
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+```bash
+npm run dist
+```
+
+- `npm run dev` serves the interface at http://localhost:5183. Add `?sim` to the address to use a simulated pad (development only; the packaged app has no demo mode).
+- `npm run dist` type-checks, builds, and writes both `.exe` files to `release/`.
+- To run the Electron shell against the dev server, set `CTRLWRIGHT_DEV_URL=http://localhost:5183` and run `npm start`.
+
+## Code map
+
+| Path | Job |
+|---|---|
+| `electron/main.cjs` | window, tray, serial-port choice, running PC actions, now-playing feed |
+| `electron/media-watch.ps1` | asks Windows what is playing |
+| `electron/preload.cjs` | the few functions the page may call in the main process |
+| `src/lib/protocol.ts` | the pad's serial protocol (same as `firmware/src/protocol.cpp`) |
+| `src/lib/transport.ts` | Web Serial port, and the simulated pad used in development |
+| `src/lib/firmware.ts` | checks a firmware file and computes its MD5 for the update |
+| `src/lib/model.ts`, `keys.ts` | profile data, key codes, image conversion, backup files |
+| `src/App.tsx`, `src/components/` | the interface: connection, auto-save, undo/redo, profiles |
+| `build/make_icon.py` | regenerates the icon |

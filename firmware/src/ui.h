@@ -1,0 +1,38 @@
+// 240x240 display: a status bar (connection chips, info text, page dots) over a 3x3 grid of rounded tiles,
+// and a full-screen list used by the settings menu.
+// The desktop app draws the same main screen in its preview (desktop/src/components/PadPreview.tsx):
+// keep the geometry and colours of the two in step.
+#pragma once
+#include <Arduino.h>
+
+namespace ui
+{
+    enum class Tone : uint8_t { Normal, Accent, Bad };
+
+    struct MenuRow
+    {
+        const char *label;
+        const char *value;      // shown on the right; may be nullptr
+        bool checked;           // tick on the right (the current choice in a sub-menu)
+    };
+
+    void begin();
+    void drawAll();                                  // the main screen, for the current page (also leaves the menu)
+    void drawGrid();
+    void drawCell(int localIdx, bool pressed = false);
+    void selectionChanged(int oldIdx, int newIdx);
+
+    // Show text in the middle of the top bar for `ms` milliseconds, then the chosen info (clock, ...) returns.
+    void message(const char *text, Tone tone, uint32_t ms);
+
+    void activity();                                 // any user input: wake the backlight
+    void applySettings();                            // brightness changed
+    void tick();                                     // call every loop
+
+    // Full-screen question (Bluetooth pairing): a title, one large line and a hint. Covers everything until
+    // the caller redraws the menu or the main screen.
+    void modal(const char *title, const char *big, const char *hint);
+
+    // Full-screen list. Scrolls so that `selected` stays visible. While it is shown the main screen is not touched.
+    void menuList(const char *title, const MenuRow *rows, int count, int selected, bool editing);
+}

@@ -1,0 +1,126 @@
+# CtrlWright
+
+A DIY macro keyboard with nine mechanical keys, a 1.3" colour screen and a push-button knob, plus the **CtrlWright Studio** desktop app for setting it up. Each key can send a shortcut, a media key, a recorded key sequence or a command for the PC to run. The screen shows what every key does.
+
+![CtrlWright Studio with a key selected](docs/images/app.png)
+
+| Board (top) | Board (bottom) |
+|---|---|
+| ![PCB top render](hardware/out/render_top.png) | ![PCB bottom render](hardware/out/render_bottom.png) |
+
+| Case assembled | Case exploded |
+|---|---|
+| ![Case with all parts](docs/images/case.png) | ![Exploded case](docs/images/case_exploded.png) |
+
+## What it does
+
+- **9 keys on 3 pages**, up to 27 macros per profile, and **4 profiles** stored on the pad.
+- **A key can be:**
+  - a shortcut such as Ctrl+C (up to 6 keys);
+  - a media key (volume, play/pause, mute, next track);
+  - a recorded sequence of key presses with delays;
+  - a jump to another page;
+  - a **PC action**: the desktop app starts a program, opens a file or website, or runs a command.
+- **Screen (240 × 240):** the nine keys as tiles with a name or a picture. The top bar shows the clock, the date, what the PC is playing, or the profile name.
+- **Knob:** turning changes the page (or the volume, or the selected key), pressing goes to the home page, and holding opens the settings menu.
+- **USB and Bluetooth LE:** plugged in, keys go over USB; on a charger or power bank, over Bluetooth. Bluetooth pairing is confirmed on the pad.
+- **Firmware updates from the app**, with no buttons to press. If an update fails, the pad goes back to the previous firmware by itself.
+- **Menu languages:** English, Magyar, Deutsch, Español, Français.
+
+## Parts
+
+| Qty | Part |
+|---|---|
+| 1 | ESP32-S3 Super Mini |
+| 1 | GMT130 1.3" ST7789 display (240 × 240, 7-pin header) |
+| 1 | Round rotary encoder module, 5 pins (GND, S1, S2, KEY, 5V) |
+| 9 | MX-style switches (built with Akko Creamy Blue Pro V3) and keycaps |
+| 9 | Kailh MX hot-swap sockets (CPG151101S11) |
+| 9 | 1N4148W diodes, SOD-123 |
+| 1 | The CtrlWright PCB (60 × 100 mm, 2 layers), from the Gerbers in [hardware/fab](hardware/fab) |
+| 4 | M2 × 12 screws (not needed with the snap-fit case) |
+
+## Repository
+
+| Folder | Contents | Details |
+|---|---|---|
+| [hardware/](hardware) | KiCad 10 schematic and PCB, all generated from one Python file; Gerbers, BOM, placement file and renders | [hardware/README.md](hardware/README.md) |
+| [firmware/](firmware) | PlatformIO (Arduino) firmware for the ESP32-S3: keys, knob, screen, USB and Bluetooth keyboard, settings menu, self-update | [firmware/README.md](firmware/README.md) |
+| [desktop/](desktop) | CtrlWright Studio: an Electron + React app for Windows | [desktop/README.md](desktop/README.md) |
+| [case/](case) | 3D-printable case and knob made with build123d (Python CAD); STL and STEP files in `case/out` | [case/README.md](case/README.md) |
+| [docs/](docs) | Breadboard wiring for trying it without the PCB, toolchain notes | [docs/BREADBOARD.md](docs/BREADBOARD.md), [docs/TOOLING.md](docs/TOOLING.md) |
+| [reports/](reports) | How the name was chosen | |
+
+## Getting started
+
+### 1. Build the board
+
+Order the PCB with `hardware/fab/ctrlwright-gerbers.zip` (2 layers, 1.6 mm, HASL). Then:
+
+1. Solder the diodes and hot-swap sockets on the bottom.
+2. Solder the ESP32-S3 Super Mini under the top-right corner, with its USB-C port pointing out of the top edge.
+3. Solder the display and the encoder module on the top.
+
+[hardware/README.md](hardware/README.md) has the pin map and a paper fit check you can do before ordering.
+
+### 2. Print the case
+
+The case parts are in `case/out`:
+
+| Part | File | Notes |
+|---|---|---|
+| Top | `top_snap_v2.stl` | Snap-fit version |
+| Bottom | `bottom_snap.stl` | Snap-fit version |
+| Knob | `knob.stl` | Print it upside down, with no supports |
+
+The screw-fastened top and bottom are in the same folder. Close the case first, then push the switches in through the top.
+
+![Case cross-section](case/out/assembly_section.png)
+
+### 3. Flash the firmware
+
+The first install needs the USB cable and [PlatformIO](https://platformio.org/):
+
+```bash
+cd firmware
+pio run -t upload
+```
+
+If the upload can't find the board: hold BOOT, tap RESET, release BOOT and try again. Later updates go through the desktop app.
+
+### 4. Set up the keys
+
+Build the app (see below), plug the pad in, open CtrlWright Studio and press **Connect**. Every change is saved to the pad straight away.
+
+- **Pad & app → Firmware update** installs a new `firmware.bin`.
+- **Pad & app → Backup** saves a profile, its pictures and its PC actions to a file.
+
+## Building from source
+
+| Part | Needs | Command |
+|---|---|---|
+| Firmware | PlatformIO | `cd firmware && pio run`, which writes `.pio/build/ctrlwright/firmware.bin` |
+| Desktop app | Node.js | `cd desktop && npm install && npm run dist`, which writes the installer and the portable `.exe` to `desktop/release/` |
+| App in a browser, with a simulated pad | Node.js | `cd desktop && npm run dev`, then open `http://localhost:5183/?sim` |
+| Case | Python with build123d | `cd case && python case.py` (more scripts in [case/README.md](case/README.md)) |
+| PCB | KiCad 10 | `cd hardware && ./build.sh && ./export_fab.sh` |
+
+## Trying it on a breadboard
+
+All the parts can be wired up on a breadboard before the PCB exists. [docs/BREADBOARD.md](docs/BREADBOARD.md) has the wiring and a test list.
+
+![Breadboard wiring](docs/breadboard-wiring.png)
+
+## Known limits
+
+- PC actions only work over the USB cable, not over Bluetooth.
+- Shortcut key codes assume a US keyboard layout on the computer.
+- The pad has no battery-backed clock: the app sets the time when it connects.
+- The desktop app is for Windows only.
+
+## Status
+
+- **PCB:** rev 1.1 is ordered.
+- **Firmware:** version 2.5.0 runs on the assembled pad, including updates from the app. Version 2.6.0 renames the pad to CtrlWright and has not been tested on the pad yet.
+- **Desktop app:** the current version is 1.5.0.
+- **Case:** the snap-fit case and the knob have been printed and fit.

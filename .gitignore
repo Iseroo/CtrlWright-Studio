@@ -1,0 +1,26 @@
+# Dependencies and build output
+node_modules/
+desktop/dist/
+desktop/release/
+firmware/.pio/
+case/.venv/
+__pycache__/
+*.pyc
+
+# KiCad: local and temporary files
+*.kicad_prl
+*-backups/
+fp-info-cache
+*.lck
+_autosave-*
+\#auto_saved_files#
+
+# Claude Code: personal settings
+.claude/settings.local.json
+
+# Editors and operating systems
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store

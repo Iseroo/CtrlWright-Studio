@@ -1,0 +1,258 @@
+// CtrlWright firmware 2.x: 3x3 keys + rotary encoder + 240x240 display on an ESP32-S3 Super Mini.
+// Keyboard output over USB and Bluetooth LE; configuration over USB serial (see protocol.cpp).
+//
+// Knob: turning does what "Knob turns" in the settings says (pages by default, or volume, or key selection),
+// a short press is the matching action (first page / mute / run the selected key), holding it opens the settings.
+#include <Arduino.h>
+#include "app.h"
+#include "config.h"
+#include "hid.h"
+#include "input.h"
+#include "settings.h"
+#include "store.h"
+#include "ui.h"
+
+int app::currentPage = 0;
+int app::selected = -1;
+
+namespace
+{
+    const uint16_t USAGE_VOL_UP = 0x00E9, USAGE_VOL_DOWN = 0x00EA, USAGE_MUTE = 0x00E2;
+
+    void tapConsumer(uint16_t usage)
+    {
+        if (!hid::anyOutput())
+        {
+            ui::message(tr(S_NOT_CONNECTED), ui::Tone::Bad, 1500);
+            return;
+        }
+        hid::consumerPress(usage);
+        delay(15);
+        hid::consumerRelease();
+        delay(8);
+    }
+}
+
+int app::slotCount()
+{
+    return store::pageSlotCount[currentPage];
+}
+
+void app::switchPage(int page)
+{
+    if (page < 0 || page >= MAX_PAGES || store::pageSlotCount[page] == 0)
+        return;
+    bool changed = page != currentPage;
+    currentPage = page;
+    selected = settings::knobMode == settings::KNOB_SELECT ? 0 : -1;
+    if (menu::open())
+        return;                                  // the menu redraws the grid when it closes
+    ui::drawAll();
+    char text[24];
+    snprintf(text, sizeof(text), tr(S_PAGE_FMT), page + 1);
+    ui::message(text, ui::Tone::Accent, 1000);
+    if (changed)
+        Serial.printf("PAGE:%d\n", page);
+}
+
+void app::stepPage(int dir)
+{
+    for (int i = 1; i < MAX_PAGES; i++)
+    {
+        int page = ((currentPage + dir * i) % MAX_PAGES + MAX_PAGES) % MAX_PAGES;
+        if (store::pageSlotCount[page] > 0)
+        {
+            switchPage(page);
+            return;
+        }
+    }
+}
+
+void app::goHome()
+{
+    if (store::pageSlotCount[settings::homePage] > 0)
+    {
+        if (settings::homePage != currentPage)
+            switchPage(settings::homePage);
+        return;
+    }
+    for (int page = 0; page < MAX_PAGES; page++)
+    {
+        if (store::pageSlotCount[page] > 0)
+        {
+            if (page != currentPage)
+                switchPage(page);
+            return;
+        }
+    }
+}
+
+void app::profileSwitched()
+{
+    currentPage = 0;
+    for (int page = 0; page < MAX_PAGES; page++)
+    {
+        if (store::pageSlotCount[page] > 0)
+        {
+            currentPage = page;
+            break;
+        }
+    }
+    selected = settings::knobMode == settings::KNOB_SELECT ? 0 : -1;
+    if (!menu::open())
+    {
+        ui::drawAll();
+        ui::message(store::profileName(store::activeProfile), ui::Tone::Accent, 1500);
+    }
+}
+
+void app::select(int localIdx)
+{
+    if (localIdx < 0 || localIdx >= slotCount() || localIdx == selected)
+        return;
+    int old = selected;
+    selected = localIdx;
+    ui::selectionChanged(old, selected);
+}
+
+void app::fire(int localIdx)
+{
+    if (localIdx < 0 || localIdx >= slotCount())
+        return;
+    int page = currentPage;
+    int gi = page * SLOTS_PER_PAGE + localIdx;
+    ui::drawCell(localIdx, true);              // the tile lights up while the macro runs
+    bool sent = macro::run(gi);
+    if (page == currentPage)
+        ui::drawCell(localIdx);
+    if (!sent)
+        ui::message(tr(S_NOT_CONNECTED), ui::Tone::Bad, 2000);
+    Serial.printf("FIRED:%d\n", gi);
+}
+
+void setup()
+{
+    Serial.setRxBufferSize(8192);      // default is 256 bytes: too small for 500-character image lines
+    Serial.begin(115200);
+    settings::begin();
+    input::begin();
+    store::begin();
+    app::selected = settings::knobMode == settings::KNOB_SELECT ? 0 : -1;
+    ui::begin();
+    ui::drawAll();
+    ui::message("v" FW_VERSION, ui::Tone::Normal, 3000);    // version first, then the clock takes over
+    hid::begin();
+}
+
+void loop()
+{
+    fwupdate::tick();
+    if (fwupdate::active())             // receiving new firmware: only the serial link, the screen shows progress
+    {
+        protocol::poll();
+        return;
+    }
+
+    input::poll();
+
+    uint8_t key;
+    while (input::nextKeyPress(key))
+    {
+        ui::activity();
+        if (menu::open() || key >= app::slotCount())
+            continue;
+        if (settings::knobMode == settings::KNOB_SELECT)
+            app::select(key);
+        app::fire(key);
+    }
+
+    int turned = input::encoderDelta();
+    if (turned != 0)
+    {
+        ui::activity();
+        if (menu::open())
+        {
+            menu::turn(turned);
+        }
+        else if (settings::knobMode == settings::KNOB_PAGES)
+        {
+            app::stepPage(turned > 0 ? 1 : -1);
+        }
+        else if (settings::knobMode == settings::KNOB_VOLUME)
+        {
+            for (int i = 0; i < abs(turned) && i < 8; i++)
+                tapConsumer(turned > 0 ? USAGE_VOL_UP : USAGE_VOL_DOWN);
+        }
+        else
+        {
+            int count = app::slotCount();
+            if (count > 0)
+            {
+                int from = app::selected < 0 ? 0 : app::selected;
+                app::select(((from + turned) % count + count) % count);
+                Serial.printf("SEL:%d:%d\n", app::currentPage, app::currentPage * SLOTS_PER_PAGE + app::selected);
+            }
+        }
+    }
+
+    // A Bluetooth device asks to pair: show its number and wait for a press (yes) or a hold (no).
+    static bool pairingShown = false;
+    uint32_t pin = 0;
+    bool pairing = hid::pairingPending(pin);
+    if (pairing && !pairingShown)
+    {
+        char big[12];
+        snprintf(big, sizeof(big), "%06lu", (unsigned long)pin);
+        ui::activity();
+        ui::modal(tr(S_PAIR_TITLE), big, tr(S_PAIR_HINT));
+        pairingShown = true;
+    }
+    if (pairingShown)
+    {
+        input::Button answer = pairing ? input::buttonEvent() : input::Button::None;
+        if (answer == input::Button::Click || answer == input::Button::Long)
+        {
+            hid::answerPairing(answer == input::Button::Click);
+            pairing = false;
+        }
+        if (!pairing)                       // answered, or the other side gave up
+        {
+            pairingShown = false;
+            if (menu::open())
+                menu::redraw();
+            else
+                ui::drawAll();
+        }
+        protocol::poll();
+        delay(1);
+        return;
+    }
+
+    switch (input::buttonEvent())
+    {
+    case input::Button::Click:
+        ui::activity();
+        if (menu::open())
+            menu::click();
+        else if (settings::knobMode == settings::KNOB_PAGES)
+            app::goHome();
+        else if (settings::knobMode == settings::KNOB_VOLUME)
+            tapConsumer(USAGE_MUTE);
+        else if (app::selected >= 0)
+            app::fire(app::selected);
+        break;
+    case input::Button::Long:
+        ui::activity();
+        if (menu::open())
+            menu::close();
+        else
+            menu::show();
+        break;
+    default:
+        break;
+    }
+
+    protocol::poll();
+    ui::tick();
+    delay(1);
+}

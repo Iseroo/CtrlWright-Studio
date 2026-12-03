@@ -1,0 +1,767 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Icon, Logo } from "./components/Icon";
+import { PadPreview } from "./components/PadPreview";
+import { ActionEditor, SlotEditor } from "./components/SlotEditor";
+import {
+  defaultProfile, emptySlot, exportProfile, importProfile, MAX_PAGES, MAX_SLOTS, sameOnDevice, SLOTS_PER_PAGE,
+  type ActionMap, type PadProfile, type PcAction, type Profile, type Slot,
+} from "./lib/model";
+import { readFirmwareFile, type FirmwareFile } from "./lib/firmware";
+import { DeviceClient, type DeviceInfo, type OutputMode } from "./lib/protocol";
+import { MockTransport, WebSerialTransport, type Transport } from "./lib/transport";
+import type { AppSettings, NativePort } from "./native";
+
+type View = "keys" | "actions" | "device" | "activity";
+interface LogLine { time: string; kind: "tx" | "rx" | "note"; text: string }
+interface Toast { id: number; kind: "ok" | "error" | "info"; text: string }
+type Conn =
+  | { state: "off" }
+  | { state: "connecting" }
+  | { state: "loading"; done: number; total: number }
+  | { state: "on"; name: string; info: DeviceInfo };
+type Sync = "synced" | "pending" | "sending" | "error";
+type FwState = { phase: "idle" } | { phase: "sending"; done: number; total: number } | { phase: "restarting" };
+
+// Development only: "npm run dev" + "?sim" in the address uses a simulated pad. Not part of the packaged app.
+const SIMULATE = import.meta.env.DEV && new URLSearchParams(location.search).has("sim");
+const HISTORY_LIMIT = 100;
+
+const load = <T,>(key: string, fallback: T): T => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+const store = (key: string, value: unknown) => {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable: keep working in memory */ }
+};
+const clock = () => new Date().toLocaleTimeString([], { hour12: false });
+
+function normalise(p: Profile): Profile {
+  const slots = Array.from({ length: MAX_SLOTS }, (_, i) => ({ ...emptySlot(), ...(p.slots?.[i] ?? {}) }));
+  const pageCounts = [0, 1, 2].map((i) => Math.max(0, Math.min(SLOTS_PER_PAGE, Number(p.pageCounts?.[i]) || 0)));
+  return { pageCounts, slots };
+}
+
+/** How many things differ between what the app shows and what the pad holds. */
+function countChanges(profile: Profile, known: Profile | null): number {
+  if (!known) return 0;
+  let n = 0;
+  for (let i = 0; i < MAX_SLOTS; i++) if (!sameOnDevice(profile.slots[i], known.slots[i])) n++;
+  for (let p = 0; p < MAX_PAGES; p++) if (profile.pageCounts[p] !== known.pageCounts[p]) n++;
+  return n;
+}
+
+export function App() {
+  const [profile, setProfile] = useState<Profile>(() => normalise(defaultProfile()));
+  const [past, setPast] = useState<Profile[]>([]);
+  const [future, setFuture] = useState<Profile[]>([]);
+  const [sync, setSync] = useState<Sync>("synced");
+  const [padProfiles, setPadProfiles] = useState<PadProfile[]>([]);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [actions, setActions] = useState<ActionMap>(() => load("actions", {} as ActionMap));
+  const [view, setView] = useState<View>("keys");
+  const [page, setPage] = useState(0);
+  const [selected, setSelected] = useState(0);
+  const [conn, setConn] = useState<Conn>({ state: "off" });
+  const [ports, setPorts] = useState<NativePort[] | null>(null);
+  const [log, setLog] = useState<LogLine[]>([]);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [flash, setFlash] = useState<number | null>(null);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [version, setVersion] = useState("");
+  const [fwFile, setFwFile] = useState<FirmwareFile | null>(null);
+  const [fw, setFw] = useState<FwState>({ phase: "idle" });
+  const fwPhase = useRef<FwState["phase"]>("idle");
+  const setFwState = (next: FwState) => { fwPhase.current = next.phase; setFw(next); };
+
+  const client = useRef<DeviceClient | null>(null);
+  const mock = useRef<MockTransport | null>(null);
+  const known = useRef<Profile | null>(null);          // what the pad holds
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const pastRef = useRef(past);
+  pastRef.current = past;
+  const futureRef = useRef(future);
+  futureRef.current = future;
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
+  const sending = useRef(false);
+  const lastEditAt = useRef(0);
+  const media = useRef("");
+  const portName = useRef("USB serial port");
+
+  useEffect(() => store("actions", actions), [actions]);
+
+  const note = useCallback((kind: LogLine["kind"], text: string) => {
+    setLog((l) => [...l.slice(-399), { time: clock(), kind, text }]);
+  }, []);
+  const toast = useCallback((kind: Toast["kind"], text: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t, { id, kind, text }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "error" ? 7000 : 3500);
+  }, []);
+  const fail = useCallback((err: unknown) => {
+    const text = err instanceof Error ? err.message : String(err);
+    note("note", text);
+    toast("error", text);
+  }, [note, toast]);
+
+  const connected = conn.state === "on";
+
+  // ---------------------------------------------------------------- history (undo / redo)
+  /** Every edit goes through here. Edits made in quick succession (typing) form one undo step. */
+  const edit = useCallback((next: Profile) => {
+    const now = Date.now();
+    if (now - lastEditAt.current > 700) setPast([...pastRef.current.slice(-(HISTORY_LIMIT - 1)), profileRef.current]);
+    lastEditAt.current = now;
+    setFuture([]);
+    setProfile(next);
+  }, []);
+
+  const undo = useCallback(() => {
+    const p = pastRef.current;
+    if (p.length === 0) return;
+    setFuture([...futureRef.current, profileRef.current]);
+    setPast(p.slice(0, -1));
+    setProfile(p[p.length - 1]);
+    lastEditAt.current = 0;
+  }, []);
+
+  const redo = useCallback(() => {
+    const f = futureRef.current;
+    if (f.length === 0) return;
+    setPast([...pastRef.current, profileRef.current]);
+    setFuture(f.slice(0, -1));
+    setProfile(f[f.length - 1]);
+    lastEditAt.current = 0;
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!connected || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+      else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); redo(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [connected, undo, redo]);
+
+  // ---------------------------------------------------------------- keeping the pad in step
+  /** Send whatever differs to the pad, repeating until nothing has changed in the meantime. */
+  const flush = useCallback(async () => {
+    const c = client.current;
+    if (!c || !known.current || sending.current) return;
+    sending.current = true;
+    setSync("sending");
+    try {
+      for (;;) {
+        const snapshot = profileRef.current;
+        if (countChanges(snapshot, known.current) === 0) break;
+        await c.writeProfile(snapshot, known.current);
+        known.current = snapshot;
+      }
+      setSync("synced");
+    } catch (err) {
+      setSync("error");
+      fail(err);
+      try { known.current = await c.readAll(); } catch { /* keep the last known state */ }
+    } finally {
+      sending.current = false;
+    }
+  }, [fail]);
+
+  useEffect(() => {
+    if (!connected || !known.current) return;
+    if (countChanges(profile, known.current) === 0) {
+      if (!sending.current) setSync("synced");
+      return;
+    }
+    setSync((s) => (s === "sending" ? s : "pending"));
+    const id = setTimeout(() => void flush(), 450);
+    return () => clearTimeout(id);
+  }, [profile, connected, flush]);
+
+  // ---------------------------------------------------------------- device
+  const runPcAction = useCallback(async (name: string) => {
+    const action = actionsRef.current[name];
+    if (!action || !action.target.trim()) {
+      note("note", `The pad sent "${name}", but no PC action is set up for it.`);
+      return;
+    }
+    if (!window.native) {
+      note("note", `"${name}" would run here in the desktop app.`);
+      return;
+    }
+    const r = await window.native.runAction(action);
+    note("note", r.ok ? `Ran PC action "${name}".` : `PC action "${name}" failed: ${r.error}`);
+  }, [note]);
+
+  /** Read the active profile (keys, sequences, pictures) and the profile list from the pad. */
+  const loadFromPad = useCallback(async (c: DeviceClient, name: string, info: DeviceInfo) => {
+    setConn({ state: "loading", done: 0, total: 0 });
+    const device = await c.readAll((done, total) => setConn({ state: "loading", done, total }));
+    const list = await c.listProfiles();
+    known.current = device;
+    setProfile(device);
+    setPast([]);
+    setFuture([]);
+    lastEditAt.current = 0;
+    setPadProfiles(list);
+    setPage(0);
+    setSelected(0);
+    setSync("synced");
+    const active = list.find((p) => p.active)?.index ?? info.profile;
+    setConn({ state: "on", name, info: { ...info, profile: active } });
+  }, []);
+
+  const attach = useCallback(async (transport: Transport) => {
+    setConn({ state: "connecting" });
+    const c = new DeviceClient(transport);
+    c.onLog = (dir, line) => note(dir, line);
+    c.onEvent = (e) => {
+      if (e.type === "fired") {
+        setFlash(e.slot);
+        setTimeout(() => setFlash((f) => (f === e.slot ? null : f)), 500);
+      } else if (e.type === "event") {
+        void runPcAction(e.name);
+      } else if (e.type === "profile") {
+        // someone picked another profile in the pad's own menu: show that one
+        void c.info().then((info) => loadFromPad(c, transport.name, info)).catch(fail);
+      }
+    };
+    transport.onClose = () => {
+      client.current = null;
+      known.current = null;
+      setConn({ state: "off" });
+      note("note", fwPhase.current === "restarting" ? "The pad is restarting with the new firmware." : "The pad was disconnected.");
+    };
+    try {
+      await transport.open();
+      const info = await c.hello();
+      client.current = c;
+      await loadFromPad(c, transport.name, info);
+      note("note", `Connected to ${transport.name} (firmware ${info.firmware}).`);
+      if (fwPhase.current === "restarting") {
+        fwPhase.current = "idle";
+        setFw({ phase: "idle" });
+        toast("ok", `Update finished: the pad now runs firmware ${info.firmware}.`);
+      }
+      void c.setTime();
+      void c.setMedia(media.current);
+    } catch (err) {
+      await transport.close().catch(() => {});
+      client.current = null;
+      known.current = null;
+      setConn({ state: "off" });
+      fail(err);
+    }
+  }, [fail, loadFromPad, note, runPcAction, toast]);
+
+  const connect = useCallback(async (portId?: string) => {
+    if (SIMULATE) {
+      mock.current = new MockTransport();
+      await attach(mock.current);
+      return;
+    }
+    if (!("serial" in navigator)) {
+      fail("This window cannot use serial ports. Use the desktop app.");
+      return;
+    }
+    setPorts(null);
+    try {
+      await window.native?.setPreferredPort(portId ?? null);
+      const port = await navigator.serial.requestPort();
+      await attach(new WebSerialTransport(port, portName.current));
+    } catch {
+      // No port was handed over: either the chooser is now open, or nothing is plugged in.
+    }
+  }, [attach, fail]);
+
+  const disconnect = useCallback(async () => {
+    const c = client.current;
+    client.current = null;
+    known.current = null;
+    await c?.transport.close().catch(() => {});
+    setConn({ state: "off" });
+  }, []);
+
+  useEffect(() => {
+    const native = window.native;
+    if (!native) return;
+    native.onPortList((list) => setPorts(list));
+    native.onPortChosen((p) => { portName.current = p.name; });
+    native.onMedia((text) => {
+      media.current = text;
+      void client.current?.setMedia(text);
+    });
+    void native.getSettings().then(setSettings);
+    void native.version().then(setVersion);
+    window.__padAutoConnect = () => { void connect(); };
+    return () => { window.__padAutoConnect = undefined; };
+  }, [connect]);
+
+  // while connected: keep the pad's clock right and repeat the now-playing text (the pad drops it after 30 s of silence)
+  useEffect(() => {
+    if (!connected) return;
+    const clockId = setInterval(() => { void client.current?.setTime(); }, 10 * 60 * 1000);
+    const mediaId = setInterval(() => { void client.current?.setMedia(media.current); }, 10 * 1000);
+    return () => { clearInterval(clockId); clearInterval(mediaId); };
+  }, [connected]);
+
+  // ---------------------------------------------------------------- edits
+  const gi = page * SLOTS_PER_PAGE + selected;
+  const setSlot = (index: number, slot: Slot) =>
+    edit({ ...profileRef.current, slots: profileRef.current.slots.map((s, i) => (i === index ? slot : s)) });
+  const setCount = (pg: number, n: number) =>
+    edit({ ...profileRef.current, pageCounts: profileRef.current.pageCounts.map((c, i) => (i === pg ? Math.max(0, Math.min(SLOTS_PER_PAGE, n)) : c)) });
+  const setAction = (name: string, action: PcAction) => setActions((a) => ({ ...a, [name]: action }));
+
+  const choosePage = (pg: number) => {
+    setPage(pg);
+    setSelected(0);
+    if (client.current && known.current && known.current.pageCounts[pg] > 0) client.current.setPage(pg).catch(() => {});
+  };
+
+  const activeProfile = conn.state === "on" ? conn.info.profile : 0;
+  const switchProfile = async (index: number) => {
+    const c = client.current;
+    if (!c || conn.state !== "on" || index === activeProfile) return;
+    try {
+      await flush();                                   // nothing may be left behind in the profile we are leaving
+      await c.setProfile(index);
+      await loadFromPad(c, conn.name, { ...conn.info, profile: index });
+    } catch (err) {
+      fail(err);
+    }
+  };
+  const renameProfile = async () => {
+    const c = client.current;
+    if (!c || renaming === null) return;
+    try {
+      const name = await c.renameProfile(activeProfile, renaming);
+      setPadProfiles((list) => list.map((p) => (p.index === activeProfile ? { ...p, name } : p)));
+    } catch (err) {
+      fail(err);
+    }
+    setRenaming(null);
+  };
+
+  const fileInput = useRef<HTMLInputElement>(null);
+  const exportFile = () => {
+    const blob = new Blob([exportProfile(profile, actions)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `ctrlwright-${(padProfiles.find((p) => p.index === activeProfile)?.name ?? "profile").replace(/[^\w-]+/g, "_")}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  const importFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const r = importProfile(await file.text());
+      edit(r.profile);
+      if (r.actions) setActions((a) => ({ ...a, ...r.actions }));
+      setPage(0);
+      setSelected(0);
+      toast("ok", `Restored ${file.name} into this profile.`);
+    } catch (err) {
+      fail(err instanceof SyntaxError ? "That file is not a CtrlWright backup." : err);
+    }
+  };
+
+  const setOutput = async (mode: OutputMode) => {
+    const c = client.current;
+    if (!c || conn.state !== "on") return;
+    try {
+      await c.setOutput(mode);
+      const info = await c.info();
+      setConn({ ...conn, info: { ...info, profile: activeProfile } });
+    } catch (err) {
+      fail(err);
+    }
+  };
+  const forgetBonds = async () => {
+    try {
+      await client.current?.forgetBonds();
+      toast("ok", "Bluetooth pairings removed. Pair the pad again from your device.");
+    } catch (err) {
+      fail(err);
+    }
+  };
+  const testPicture = async () => {
+    const c = client.current;
+    if (!c || conn.state !== "on") return;
+    try {
+      await c.testPicture(page * SLOTS_PER_PAGE);
+      await loadFromPad(c, conn.name, conn.info);
+      toast("ok", "The pad drew colour bars on key 1 of this page.");
+    } catch (err) {
+      fail(err);
+    }
+  };
+  const fwInput = useRef<HTMLInputElement>(null);
+  const chooseFirmware = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      setFwFile(await readFirmwareFile(file));
+    } catch (err) {
+      setFwFile(null);
+      fail(err);
+    }
+  };
+  const installFirmware = async () => {
+    const c = client.current;
+    if (!c || !fwFile || conn.state !== "on") return;
+    try {
+      await flush();                                   // the pad must not miss an edit when it restarts
+      setFwState({ phase: "sending", done: 0, total: fwFile.bytes.length });
+      const started = Date.now();
+      await c.updateFirmware(fwFile, (done, total) => setFw({ phase: "sending", done, total }));
+      note("note", `Firmware ${fwFile.name} sent in ${((Date.now() - started) / 1000).toFixed(1)} s. The pad is restarting.`);
+      setFwState({ phase: "restarting" });
+      setFwFile(null);
+      if (SIMULATE) setTimeout(() => void connect(), 2500);
+      else void window.native?.reconnectSoon(4000);
+      setTimeout(() => {
+        if (fwPhase.current !== "restarting") return;
+        setFwState({ phase: "idle" });
+        toast("info", "The pad has not come back yet. Press Connect once it has restarted.");
+      }, 20000);
+    } catch (err) {
+      setFwState({ phase: "idle" });
+      fail(err);
+    }
+  };
+
+  const updateSettings = async (patch: Partial<AppSettings>) => {
+    if (!window.native || !settings) return;
+    setSettings(await window.native.setSettings({ ...settings, ...patch }));
+  };
+
+  // every action name used by a key, plus any that already has a definition
+  const actionNames = useMemo(() => {
+    const names = new Set<string>(Object.keys(actions));
+    profile.slots.forEach((s) => { if (s.type === "CDC" && s.event && !s.event.startsWith("PAGE:")) names.add(s.event); });
+    return [...names].sort();
+  }, [actions, profile]);
+  const usedBy = (name: string) =>
+    profile.slots.map((s, i) => (s.type === "CDC" && s.event === name ? `page ${Math.floor(i / 9) + 1} key ${(i % 9) + 1}` : "")).filter(Boolean);
+
+  const info = conn.state === "on" ? conn.info : null;
+  const legacy = info?.firmware === "legacy";
+  const busy = conn.state === "connecting" || conn.state === "loading";
+  const syncLook = !connected ? "idle" : sync === "error" ? "bad" : sync === "synced" ? "ok" : "busy";
+
+  return (
+    <div className="app">
+      <header className="titlebar">
+        <div className="brand"><Logo />CtrlWright Studio</div>
+        <div className="titlebar-right">
+          <span className={`status ${connected ? "on" : busy ? "connecting" : "off"}`}>
+            <i />
+            {conn.state === "on" ? <><b>{conn.name}</b><span>firmware {conn.info.firmware}</span></>
+              : conn.state === "loading" ? <b>Reading the pad…</b>
+              : conn.state === "connecting" ? <b>Connecting…</b> : <b>Not connected</b>}
+          </span>
+          {connected ? (
+            <button type="button" className="btn" onClick={disconnect}>Disconnect</button>
+          ) : (
+            <button type="button" className="btn primary" onClick={() => connect()} disabled={busy}><Icon name="plug" size={15} />Connect</button>
+          )}
+        </div>
+      </header>
+
+      <nav className="sidebar" aria-label="Sections">
+        {([["keys", "Keys", "keys"], ["actions", "PC actions", "bolt"], ["device", "Pad & app", "chip"], ["activity", "Activity", "pulse"]] as const).map(([v, label, icon]) => (
+          <button key={v} type="button" className={view === v ? "on" : ""} onClick={() => setView(v)} aria-current={view === v ? "page" : undefined}>
+            <Icon name={icon} />{label}
+          </button>
+        ))}
+        <div className="sidebar-foot">{version ? `Version ${version}` : SIMULATE ? "Simulated pad (dev)" : "Browser preview"}</div>
+      </nav>
+
+      <main className="content">
+        {view === "keys" && (
+          <div className="keys-view">
+            <div className={`syncbar ${syncLook}`}>
+              <span className="sync-icon">
+                <Icon name={!connected ? "plug" : sync === "error" ? "alert" : sync === "synced" ? "check" : "spinner"} size={18}
+                  className={connected && (sync === "pending" || sync === "sending") ? "spin" : ""} />
+              </span>
+              <div className="sync-text">
+                {!connected ? (
+                  <><b>Not connected</b><span>Connect the pad to see and edit its keys.</span></>
+                ) : sync === "error" ? (
+                  <><b>The last change did not reach the pad</b><span>Check the cable, then try again.</span></>
+                ) : sync === "synced" ? (
+                  <><b>All changes saved to the pad</b><span>Edits are sent as you make them.</span></>
+                ) : (
+                  <><b>Saving to the pad…</b><span>Edits are sent as you make them.</span></>
+                )}
+              </div>
+              <div className="sync-actions">
+                {connected && sync === "error" && (
+                  <button type="button" className="btn" onClick={() => void flush()}><Icon name="retry" size={15} />Try again</button>
+                )}
+                {connected && renaming === null && (
+                  <>
+                    <select className="select profile-select" value={activeProfile} aria-label="Profile on the pad"
+                      onChange={(e) => void switchProfile(Number(e.target.value))}>
+                      {padProfiles.map((p) => <option key={p.index} value={p.index}>{p.name}</option>)}
+                    </select>
+                    <button type="button" className="btn ghost icon-only" title="Rename this profile" aria-label="Rename this profile"
+                      onClick={() => setRenaming(padProfiles.find((p) => p.index === activeProfile)?.name ?? "")}><Icon name="pencil" size={16} /></button>
+                  </>
+                )}
+                {connected && renaming !== null && (
+                  <form className="row" onSubmit={(e) => { e.preventDefault(); void renameProfile(); }}>
+                    <input className="input profile-input" value={renaming} maxLength={19} autoFocus aria-label="Profile name"
+                      onChange={(e) => setRenaming(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setRenaming(null); }} />
+                    <button type="submit" className="btn primary">Save</button>
+                    <button type="button" className="btn ghost" onClick={() => setRenaming(null)}>Cancel</button>
+                  </form>
+                )}
+                <span className="sync-sep" />
+                <button type="button" className="btn ghost icon-only" title="Undo (Ctrl+Z)" aria-label="Undo" onClick={undo} disabled={!connected || past.length === 0}><Icon name="undo" /></button>
+                <button type="button" className="btn ghost icon-only" title="Redo (Ctrl+Y)" aria-label="Redo" onClick={redo} disabled={!connected || future.length === 0}><Icon name="redo" /></button>
+              </div>
+            </div>
+
+            <div className={`keys-body${connected ? "" : " locked"}`} inert={!connected}>
+              <section className="stage">
+                <div className="stage-top">
+                  <div className="tabs" role="tablist" aria-label="Pages">
+                    {profile.pageCounts.map((n, p) => (
+                      <button key={p} type="button" role="tab" aria-selected={p === page} className={p === page ? "on" : ""} onClick={() => choosePage(p)}>
+                        Page {p + 1}<span className="tab-count">{n}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="stepper" title="How many keys this page uses">
+                    <button type="button" aria-label="Fewer keys on this page" onClick={() => setCount(page, profile.pageCounts[page] - 1)} disabled={profile.pageCounts[page] === 0}>−</button>
+                    <b>{profile.pageCounts[page]} keys</b>
+                    <button type="button" aria-label="More keys on this page" onClick={() => setCount(page, profile.pageCounts[page] + 1)} disabled={profile.pageCounts[page] === SLOTS_PER_PAGE}>+</button>
+                  </div>
+                </div>
+
+                <PadPreview profile={profile} page={page} selected={selected} flash={flash}
+                  usb={info ? info.usb : true} ble={info ? info.ble : false} onSelect={setSelected} />
+
+                {SIMULATE && connected && (
+                  <button type="button" className="btn ghost" onClick={() => mock.current?.simulatePress(selected)}><Icon name="play" size={14} />Press key {selected + 1} on the simulated pad</button>
+                )}
+              </section>
+
+              <SlotEditor
+                key={`${activeProfile}-${gi}`}
+                slot={profile.slots[gi]} index={selected} page={page} active={selected < profile.pageCounts[page]}
+                pageCounts={profile.pageCounts} actions={actions}
+                onChange={(s) => setSlot(gi, s)}
+                onActionChange={setAction}
+                onActivate={() => setCount(page, selected + 1)}
+                onError={(m) => toast("error", m)}
+              />
+            </div>
+
+            {!connected && (
+              <div className="lock-card" role="status">
+                {busy ? (
+                  <>
+                    <Icon name="spinner" size={26} className="spin" />
+                    <h2>{conn.state === "loading" ? "Reading the pad" : "Connecting"}</h2>
+                    <p className="help">
+                      {conn.state === "loading" && conn.total > 0 ? `Pictures: ${conn.done} of ${conn.total}` : "Fetching keys, sequences and pictures…"}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <Icon name="plug" size={26} />
+                    <h2>Connect your CtrlWright</h2>
+                    <p className="help">Its keys, pictures and profiles are read from the pad, and every change you make is saved back to it straight away.</p>
+                    <button type="button" className="btn primary" onClick={() => connect()}><Icon name="plug" size={15} />Connect</button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {view === "actions" && (
+          <div className="page">
+            <h1>PC actions</h1>
+            <p className="lead">
+              A key of type "PC action" sends a name to this app, and the app does what you set up here.
+              This works while the app is running and the pad is connected by USB cable. PC actions are kept on this computer, not on the pad.
+            </p>
+            {actionNames.length === 0 && <div className="card empty">No PC actions yet. Pick a key, choose "PC action" and give it a name.</div>}
+            {actionNames.map((name) => (
+              <div className="card action-card" key={name}>
+                <div className="action-head">
+                  <h2>{name}</h2>
+                  <span className="muted">{usedBy(name).length ? `Used by ${usedBy(name).join(", ")}` : "Not used by any key in this profile"}</span>
+                  {usedBy(name).length === 0 && (
+                    <button type="button" className="btn ghost" onClick={() => setActions((a) => { const { [name]: _gone, ...rest } = a; return rest; })}>Delete</button>
+                  )}
+                </div>
+                <ActionEditor action={actions[name]} onChange={(a) => setAction(name, a)} />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {view === "device" && (
+          <div className="page">
+            <h1>Pad &amp; app</h1>
+            <div className="card">
+              <h2>Pad</h2>
+              {!info ? <p className="help">Connect the pad to see its status.</p> : (
+                <dl className="facts">
+                  <dt>Firmware</dt><dd>{legacy ? "First version (no Bluetooth)" : info.firmware}</dd>
+                  <dt>USB keyboard</dt><dd>{info.usb ? "Connected" : "Not connected"}</dd>
+                  <dt>Bluetooth</dt><dd>{legacy ? "Not available" : info.ble ? "Connected" : "Not connected"}</dd>
+                </dl>
+              )}
+              <p className="help">Language, brightness, what the top bar shows and the knob's behaviour are set on the pad itself: hold the knob to open its menu.</p>
+            </div>
+            <div className="card">
+              <h2>Where key presses go</h2>
+              <div className="segmented">
+                {([["AUTO", "Automatic"], ["USB", "USB only"], ["BLE", "Bluetooth only"]] as const).map(([m, label]) => (
+                  <button key={m} type="button" className={info?.output === m ? "on" : ""} disabled={!info || legacy} onClick={() => setOutput(m)}>{label}</button>
+                ))}
+              </div>
+              <p className="help">Automatic uses USB when the pad is plugged into a computer, and Bluetooth otherwise.</p>
+              <button type="button" className="btn" disabled={!info || legacy} onClick={forgetBonds}>Forget Bluetooth pairings</button>
+            </div>
+            <div className="card">
+              <h2>Firmware update</h2>
+              {!info ? <p className="help">Connect the pad to update its firmware.</p> : !info.ota ? (
+                <p className="help">
+                  Firmware {legacy ? "this old" : info.firmware} cannot update itself. Install firmware 2.5.0 or later once with the
+                  USB cable and the BOOT button (see the firmware's README). After that, updates go through here.
+                </p>
+              ) : (
+                <>
+                  <p className="help">
+                    Choose a <code>firmware.bin</code> (from <code>firmware/.pio/build/ctrlwright</code>). The pad keeps its keys, pictures and
+                    settings, installs the new firmware next to the old one and restarts. If anything goes wrong, it keeps or goes back to
+                    the firmware it has now.
+                  </p>
+                  {fwFile && (
+                    <dl className="facts">
+                      <dt>File</dt><dd>{fwFile.name}</dd>
+                      <dt>Size</dt><dd>{(fwFile.bytes.length / 1024).toFixed(0)} KB</dd>
+                      <dt>Checksum (MD5)</dt><dd><code>{fwFile.md5}</code></dd>
+                    </dl>
+                  )}
+                  <div className="row wrap">
+                    <button type="button" className="btn" disabled={fw.phase !== "idle"} onClick={() => fwInput.current?.click()}>
+                      <Icon name="open" size={15} />{fwFile ? "Choose another file…" : "Choose firmware file…"}
+                    </button>
+                    <button type="button" className="btn primary" disabled={!fwFile || fw.phase !== "idle"} onClick={() => void installFirmware()}>
+                      <Icon name="send" size={15} />Install on the pad
+                    </button>
+                    <input ref={fwInput} type="file" accept=".bin" hidden
+                      onChange={(e) => { void chooseFirmware(e.target.files?.[0]); e.target.value = ""; }} />
+                  </div>
+                </>
+              )}
+            </div>
+            <div className="card">
+              <h2>Backup</h2>
+              <p className="help">Profiles live on the pad. A backup file holds the profile that is open now, with its pictures and your PC actions.</p>
+              <div className="row wrap">
+                <button type="button" className="btn" disabled={!connected} onClick={exportFile}><Icon name="save" size={15} />Save backup file…</button>
+                <button type="button" className="btn" disabled={!connected} onClick={() => fileInput.current?.click()}><Icon name="open" size={15} />Restore from file…</button>
+                <button type="button" className="btn ghost" disabled={!connected}
+                  onClick={() => { edit(normalise(defaultProfile())); toast("info", "This profile is back to the default keys. Undo brings the old ones back."); }}>
+                  Reset this profile to defaults
+                </button>
+                <input ref={fileInput} type="file" accept=".json,application/json" hidden
+                  onChange={(e) => { void importFile(e.target.files?.[0]); e.target.value = ""; }} />
+              </div>
+            </div>
+            <div className="card">
+              <h2>Picture test</h2>
+              <p className="help">Draws colour bars on key 1 of the page shown in the Keys view, made by the pad itself. If the bars appear, the screen and storage work.</p>
+              <button type="button" className="btn" disabled={!info || legacy} onClick={testPicture}><Icon name="image" size={15} />Draw test picture on key 1</button>
+            </div>
+            <div className="card">
+              <h2>This app</h2>
+              {!settings ? <p className="help">These settings are available in the desktop app.</p> : (
+                <>
+                  <label className="check">
+                    <input type="checkbox" checked={settings.closeToTray} onChange={(e) => updateSettings({ closeToTray: e.target.checked })} />
+                    Keep running in the tray when the window is closed (needed for PC actions, the clock and "now playing")
+                  </label>
+                  <label className="check">
+                    <input type="checkbox" checked={settings.startWithWindows} onChange={(e) => updateSettings({ startWithWindows: e.target.checked })} />
+                    Start with Windows (installed version only)
+                  </label>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {view === "activity" && (
+          <div className="page">
+            <div className="row between">
+              <h1>Activity</h1>
+              <button type="button" className="btn ghost" onClick={() => setLog([])}>Clear</button>
+            </div>
+            <div className="card log" role="log">
+              {log.length === 0 && <span className="muted">Nothing yet. Messages to and from the pad appear here.</span>}
+              {log.map((l, i) => (
+                <div key={i} className={`log-line ${l.kind}`}>
+                  <time>{l.time}</time><span className="dir">{l.kind === "tx" ? "to pad" : l.kind === "rx" ? "from pad" : ""}</span><code>{l.text}</code>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {fw.phase !== "idle" && (
+        <div className="overlay" role="dialog" aria-modal="true" aria-label="Updating the pad's firmware">
+          <div className="card dialog fw-dialog">
+            <Icon name="spinner" size={26} className="spin" />
+            <h2>{fw.phase === "sending" ? "Updating the pad's firmware" : "The pad is restarting"}</h2>
+            {fw.phase === "sending" ? (
+              <div className="progress">
+                <span>{Math.round((fw.done / fw.total) * 100)} % · {(fw.done / 1024).toFixed(0)} of {(fw.total / 1024).toFixed(0)} KB</span>
+                <div><i style={{ width: `${(fw.done / fw.total) * 100}%` }} /></div>
+              </div>
+            ) : (
+              <p className="help">It starts the new firmware and the app connects to it again by itself.</p>
+            )}
+            <p className="help">Keep the pad plugged in.</p>
+          </div>
+        </div>
+      )}
+
+      {ports && (
+        <div className="overlay" role="dialog" aria-modal="true" aria-label="Choose the pad's port">
+          <div className="card dialog">
+            <h2>{ports.length ? "Which port is the pad?" : "No serial port found"}</h2>
+            {ports.length === 0 && <p className="help">Plug the pad in with a USB data cable, then choose Connect again.</p>}
+            {ports.map((p) => (
+              <button key={p.portId} type="button" className="port" onClick={() => { portName.current = p.name; void connect(p.portId); }}>
+                <b>{p.name}</b><span>{p.label}{p.isPad ? " · looks like the pad" : ""}</span>
+              </button>
+            ))}
+            <div className="row end"><button type="button" className="btn" onClick={() => setPorts(null)}>Cancel</button></div>
+          </div>
+        </div>
+      )}
+
+      <div className="toasts" aria-live="polite">
+        {toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`}>{t.text}</div>)}
+      </div>
+    </div>
+  );
+}
