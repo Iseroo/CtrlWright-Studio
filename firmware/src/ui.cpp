@@ -526,3 +526,62 @@ void ui::modal(const char *title, const char *big, const char *hint)
     tft.setTextColor(C_MUTED, C_TILE);
     tft.drawString(hint, 120, 168);
 }
+
+// ---------------------------------------------------------------- lock screen
+void ui::lockScreen(const char *title, int entered, const char *status, bool statusBad, bool showKeys)
+{
+    overlay = true;
+    msgShown = false;
+    menuTitle = nullptr;
+    menuCount = -1;
+    tft.fillScreen(C_BG);
+
+    // padlock: rounded body with a shackle over it
+    tft.drawSmoothArc(120, 22, 10, 7, 90, 270, C_ACCENT, C_BG, true);
+    tft.fillSmoothRoundRect(106, 21, 28, 21, 5, C_ACCENT, C_BG);
+    tft.fillSmoothCircle(120, 30, 3, C_BG, C_ACCENT);
+
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_TEXT, C_BG);
+    tft.drawString(title, 120, 58);
+
+    if (showKeys)
+    {
+        const int dots = 8, gap = 18, x0 = 120 - (dots - 1) * gap / 2;
+        for (int i = 0; i < dots; i++)
+        {
+            if (i < entered)
+                tft.fillSmoothCircle(x0 + i * gap, 82, 5, C_ACCENT, C_BG);
+            else
+                tft.drawSmoothCircle(x0 + i * gap, 82, 5, C_DIM, C_BG);
+        }
+    }
+
+    if (status && status[0])
+    {
+        char buf[48];
+        fitText(status, buf, sizeof(buf), 228);
+        tft.setTextColor(statusBad ? C_RED : C_MUTED, C_BG);
+        tft.drawString(buf, 120, 104);
+    }
+
+    if (showKeys)
+    {
+        const int w = 72, h = 34, gx = 6, gy = 5, y0 = 122;
+        for (int i = 0; i < 9; i++)
+        {
+            int x = 6 + (i % 3) * (w + gx), y = y0 + (i / 3) * (h + gy);
+            tft.fillSmoothRoundRect(x, y, w, h, 8, C_BORDER, C_BG);
+            tft.fillSmoothRoundRect(x + 1, y + 1, w - 2, h - 2, 7, C_TILE, C_BORDER);
+            char d[2] = {(char)('1' + i), 0};
+            tft.setTextColor(C_TEXT, C_TILE);
+            tft.drawString(d, x + w / 2, y + h / 2 + 1);
+        }
+    }
+}
+
+uint32_t ui::idleMs()
+{
+    return millis() - lastActivity;
+}
+

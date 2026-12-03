@@ -113,6 +113,9 @@ kbd, code { font-family: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospac
 .status.on i { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft), 0 0 10px var(--ok); }
 .status.connecting i { background: var(--warn); animation: blink 0.9s ease-in-out infinite; }
 .status.off b { color: var(--muted); font-weight: 500; }
+.status .locked { display: inline-flex; align-items: center; gap: 4px; color: var(--warn); font-weight: 600; }
+.pin-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.pin-row .input { width: 150px; letter-spacing: 3px; }
 @keyframes blink { 50% { opacity: 0.35; } }
 
 .sidebar { grid-area: nav; display: flex; flex-direction: column; gap: 3px; padding: 14px 10px 10px; border-right: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 55%, transparent); }
@@ -351,7 +354,7 @@ kbd {
 .field > label .muted { text-transform: none; letter-spacing: 0; font-size: 12px; margin-left: 4px; }
 .editor-foot { border-top: 1px solid var(--line); padding-top: 12px; display: flex; justify-content: flex-end; }
 
-.kinds { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.kinds { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
 .kind {
   display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 11px 4px 9px; border-radius: var(--r-md);
   border: 1px solid var(--line); background: var(--field); color: var(--muted); cursor: pointer; font-size: 12.5px; font-weight: 500;

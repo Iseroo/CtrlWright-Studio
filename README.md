@@ -24,6 +24,9 @@ A DIY macro keyboard with nine mechanical keys, a 1.3" colour screen and a push-
 - **Screen (240 × 240):** the nine keys as tiles with a name or a picture. The top bar shows the clock, the date, what the PC is playing, or the profile name.
 - **Knob:** turning changes the page (or the volume, or the selected key), pressing goes to the home page, and holding opens the settings menu.
 - **USB and Bluetooth LE:** plugged in, keys go over USB; on a charger or power bank, over Bluetooth. Bluetooth pairing is confirmed on the pad.
+- **Lock:** a 4 to 8 digit PIN, typed on the keys. Lock it from the menu, with a key, from the app, or after a set idle time. The app can always unlock it.
+- **Locks with the PC:** when Windows locks, the pad locks; when Windows unlocks, so does the pad (USB, or Bluetooth with the app running).
+- **Volume on screen:** when a key or the knob changes the volume, the pad shows the PC's level.
 - **Updates from GitHub releases:** the installed app updates itself, and offers new firmware to the pad when it connects (no buttons to press on the pad). If a firmware update fails, the pad goes back to the previous firmware by itself.
 - **Menu languages:** English, Magyar, Deutsch, Español, Français.
 
@@ -133,8 +136,8 @@ All the parts can be wired up on a breadboard before the PCB exists. [docs/BREAD
 2. Commit, then push a matching tag:
 
 ```bash
-git tag v1.6.0
-git push origin v1.6.0
+git tag v1.7.0
+git push origin v1.7.0
 ```
 
 The [Release workflow](.github/workflows/release.yml) builds the installer, the portable exe and the firmware, and publishes them with `latest.yml` and `firmware.json` as one release. Installed apps pick it up on their next check. If the tag and `package.json` disagree, the workflow stops before it builds anything.
@@ -142,6 +145,6 @@ The [Release workflow](.github/workflows/release.yml) builds the installer, the 
 ## Status
 
 - **PCB:** rev 1.1 is ordered.
-- **Firmware:** version 2.5.0 runs on the assembled pad, including updates from the app. Version 2.6.0 renames the pad to CtrlWright and has not been tested on the pad yet.
-- **Desktop app:** the current version is 1.6.0. It updates itself and the pad from GitHub releases.
+- **Firmware:** version 2.5.0 runs on the assembled pad, including updates from the app. Version 2.6.0 renames the pad to CtrlWright, and 2.7.0 adds the lock and the volume display. Neither has been tested on the pad yet.
+- **Desktop app:** the current version is 1.7.0. It updates itself and the pad from GitHub releases.
 - **Case:** the snap-fit case and the knob have been printed and fit.

@@ -64,4 +64,6 @@ namespace blehid
     void sendKeys(const hid::Report &r);
     void sendConsumer(uint16_t usage);
     void forgetBonds();
+    // a command the app wrote to the vendor report over Bluetooth, if one is waiting
+    bool takeCommand(char *out, size_t size);
 }

@@ -104,6 +104,9 @@ export class MockTransport implements Transport {
   private fw: { size: number; got: number } | null = null;
   private open_ = false;
   media = "";
+  volume = "";
+  lock = 0;               // 0 none, 1 PC, 2 PIN
+  pin = "";
 
   private get p() { return this.profiles[this.active]; }
 
@@ -127,7 +130,33 @@ export class MockTransport implements Transport {
     const valid = (i: number) => Number.isInteger(i) && i >= 0 && i < MAX_SLOTS;
     const slots = this.p.slots, counts = this.p.counts;
     if (line === "PING") return this.reply("PONG");
-    if (line === "GET_INFO") return this.reply(`INFO:FW:2.5.0-sim:USB:1:BLE:0:OUT:${this.out}:PROFILE:${this.active}:OTA:1:SLOT:app0`);
+    if (line === "GET_INFO") {
+      return this.reply(`INFO:FW:2.7.0-sim:USB:1:BLE:0:OUT:${this.out}:PROFILE:${this.active}:OTA:1:SLOT:app0:LOCK:${this.lock}:PIN:${this.pin ? 1 : 0}`);
+    }
+    if (line === "LOCK") {
+      if (!this.pin) return this.reply("ERR:NO_PIN");
+      if (this.lock !== 2) { this.lock = 2; return this.reply("LOCKED:2", "ACK:LOCK"); }
+      return this.reply("ACK:LOCK");
+    }
+    if (line === "UNLOCK") {
+      const was = this.lock;
+      this.lock = 0;
+      return was ? this.reply("UNLOCKED", "ACK:UNLOCK") : this.reply("ACK:UNLOCK");
+    }
+    if (line.startsWith("PC_LOCK:")) {
+      const on = line.slice(8) === "1";
+      if (on && this.lock === 0) { this.lock = 1; return this.reply("LOCKED:1", "ACK:PC_LOCK"); }
+      if (!on && this.lock === 1) { this.lock = 0; return this.reply("UNLOCKED", "ACK:PC_LOCK"); }
+      return this.reply("ACK:PC_LOCK");
+    }
+    if (line.startsWith("SET_PIN:")) {
+      const pin = line.slice(8);
+      if (pin && !/^[1-9]{4,8}$/.test(pin)) return this.reply("ERR:PIN_FORMAT");
+      this.pin = pin;
+      if (!pin && this.lock === 2) { this.lock = 0; return this.reply("UNLOCKED", "ACK:PIN"); }
+      return this.reply("ACK:PIN");
+    }
+    if (line.startsWith("SET_VOLUME:")) { this.volume = line.slice(11); return this.reply("ACK:VOLUME"); }
     if (line.startsWith("FW_BEGIN:")) { this.fw = { size: Number(line.split(":")[1]), got: 0 }; return this.reply("ACK:FW_BEGIN"); }
     if (line.startsWith("FW_DATA:")) {
       if (!this.fw) return this.reply("ERR:FW:NOT_STARTED");

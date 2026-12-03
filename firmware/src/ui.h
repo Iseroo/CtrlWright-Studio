@@ -33,6 +33,11 @@ namespace ui
     // the caller redraws the menu or the main screen.
     void modal(const char *title, const char *big, const char *hint);
 
+    // Lock screen: lock icon, title, PIN dots (`entered` of 8 filled), a status line, and the 1..9 key grid when a
+    // PIN can be typed. Covers everything until ui::drawAll().
+    void lockScreen(const char *title, int entered, const char *status, bool statusBad, bool showKeys);
+    uint32_t idleMs();                               // time since the last ui::activity()
+
     // Full-screen list. Scrolls so that `selected` stays visible. While it is shown the main screen is not touched.
     void menuList(const char *title, const MenuRow *rows, int count, int selected, bool editing);
 }

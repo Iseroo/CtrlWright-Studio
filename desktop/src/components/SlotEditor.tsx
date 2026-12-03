@@ -4,7 +4,7 @@ import {
 } from "../lib/keys";
 import { Icon } from "./Icon";
 import {
-  emptySlot, fileToButtonImage, MAX_KEYS, MAX_PAGES, MAX_SEQ_STEPS, sanitizeEvent, sanitizeLabel, slotKind, slotSummary,
+  emptySlot, fileToButtonImage, LOCK_EVENT, MAX_KEYS, MAX_PAGES, MAX_SEQ_STEPS, sanitizeEvent, sanitizeLabel, slotKind, slotSummary,
   type ActionMap, type PcAction, type SeqStep, type Slot, type SlotKind,
 } from "../lib/model";
 
@@ -14,6 +14,7 @@ const KINDS: { kind: Exclude<SlotKind, "empty">; label: string; hint: string }[]
   { kind: "sequence", label: "Sequence", hint: "Replay several key presses in order." },
   { kind: "action", label: "PC action", hint: "Start a program, open a file or website. Needs this app running and the USB cable." },
   { kind: "page", label: "Page", hint: "Jump to another page of keys on the pad." },
+  { kind: "lock", label: "Lock pad", hint: "Lock the pad until its PIN is entered. Set the PIN under Pad & app." },
 ];
 
 function padKeys(keys: number[]) {
@@ -286,7 +287,8 @@ export function SlotEditor({ slot, index, page, active, pageCounts, actions, onC
     if (k === "shortcut") onChange({ ...fresh, mods: slot.mods, keys: padKeys(slot.keys.filter((c) => c && !isMediaKey(c))) });
     else if (k === "media") onChange({ ...fresh, keys: padKeys([MEDIA_KEYS[0].code]), label: slot.label || "Play" });
     else if (k === "sequence") onChange({ ...fresh, type: "SEQ", steps: slot.steps });
-    else if (k === "action") onChange({ ...fresh, type: "CDC", event: slot.type === "CDC" && !slot.event.startsWith("PAGE:") ? slot.event : "" });
+    else if (k === "action") onChange({ ...fresh, type: "CDC", event: slotKind(slot) === "action" ? slot.event : "" });
+    else if (k === "lock") onChange({ ...fresh, type: "CDC", event: LOCK_EVENT, label: slot.label || "Lock" });
     else onChange({ ...fresh, type: "CDC", event: `PAGE:${pageCounts.findIndex((n, p) => n > 0 && p !== page) >= 0 ? pageCounts.findIndex((n, p) => n > 0 && p !== page) : 0}` });
   };
 
@@ -352,7 +354,7 @@ export function SlotEditor({ slot, index, page, active, pageCounts, actions, onC
           <label htmlFor="slot-event">Action name</label>
           <input
             id="slot-event" className="input" value={slot.event} spellCheck={false} placeholder="for example open-editor"
-            onChange={(e) => patch({ event: sanitizeEvent(e.target.value).replace(/^PAGE:/i, "") })}
+            onChange={(e) => patch({ event: sanitizeEvent(e.target.value).replace(/^PAGE:/i, "").replace(/^LOCK$/, "LOCK_") })}
           />
           <p className="help">The pad sends this name to the PC. Keys with the same name share one action.</p>
           {slot.event.trim() && (

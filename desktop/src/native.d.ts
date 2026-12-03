@@ -12,6 +12,14 @@ export interface AppSettings {
   startWithWindows: boolean;
   /** Look for new versions of the app and the pad's firmware on GitHub. */
   checkUpdates: boolean;
+  /** Lock the pad while the PC is locked (and unlock it with the PC). */
+  lockWithPc: boolean;
+}
+
+/** The PC's master volume. */
+export interface PcVolume {
+  percent: number;
+  muted: boolean;
 }
 
 /** The app's own update: "available" means a portable copy, which has to be downloaded by hand. */
@@ -36,6 +44,10 @@ export interface NativeApi {
   onPortChosen(cb: (port: NativePort) => void): void;
   /** Called with what is playing on the PC ("" when nothing is), now and on every change. */
   onMedia(cb: (text: string) => void): void;
+  /** Called with the PC's master volume, now (if known) and on every change. */
+  onVolume(cb: (v: PcVolume) => void): void;
+  /** Called with whether the PC is locked, now and on every change. */
+  onPcLock(cb: (locked: boolean) => void): void;
   runAction(action: PcAction): Promise<{ ok: boolean; error?: string }>;
   pickFile(): Promise<string | null>;
   getSettings(): Promise<AppSettings>;

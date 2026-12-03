@@ -47,3 +47,31 @@ namespace menu
     void turn(int detents);
     void click();
 }
+
+// Locking the pad: with a PIN (menu, a "Lock" key, the PC app, or after some idle time), or together with the
+// computer (the PC app says when Windows is locked). While locked the keys and the knob do nothing but take the PIN.
+namespace lock
+{
+    enum State : uint8_t { NONE = 0, PC = 1, PIN = 2 };
+    void begin();               // load the PIN and whether the pad was locked when it lost power
+    uint8_t state();
+    inline bool locked() { return state() != NONE; }
+    bool hasPin();
+    bool lockNow();             // PIN lock; false (and nothing happens) if no PIN is set
+    void setPc(bool pcLocked);  // the computer was locked / unlocked
+    void unlock();              // from the PC app: clears any lock
+    bool setPin(const char *digits);  // 4..8 digits 1..9; "" removes the PIN (and unlocks). false if malformed
+    void key(int digit);        // lock screen: a key was pressed (1..9)
+    void backspace();
+    void submit();
+    void tick();                // auto-lock after idle time, lock-out countdown
+}
+
+// Volume shown on the pad when it changes it. The level comes from the PC app (USB, or Bluetooth through the
+// raw HID report); without it the pad can only say which way it went.
+namespace volume
+{
+    void fromPc(int percent, bool muted);   // the PC app reports the system volume (on every change)
+    void changedByPad(uint16_t usage);      // the pad just sent volume up / down / mute (consumer usage)
+}
+

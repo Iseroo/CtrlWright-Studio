@@ -10,11 +10,13 @@ uint8_t settings::brightness = 100;
 uint8_t settings::dimIndex = 2;
 uint8_t settings::homePage = 0;
 uint8_t settings::bleEnabled = 1;
+uint8_t settings::autoLockIndex = 0;
 
 namespace
 {
     const uint16_t DIM_MINUTES[settings::DIM_CHOICES] = {0, 1, 3, 10};
     const uint8_t BRIGHT_LEVELS[settings::BRIGHT_CHOICES] = {25, 50, 75, 100};
+    const uint16_t AUTOLOCK_MINUTES[settings::AUTOLOCK_CHOICES] = {0, 1, 5, 15, 30};
 
     bool clockSet = false;
 
@@ -34,6 +36,7 @@ void settings::begin()
     dimIndex = prefs.getUChar("dim", 2);
     homePage = prefs.getUChar("home", 0);
     bleEnabled = prefs.getUChar("ble", 1) ? 1 : 0;
+    autoLockIndex = prefs.getUChar("alock", 0);
     prefs.end();
     if (homePage > 2)
         homePage = 0;
@@ -47,6 +50,8 @@ void settings::begin()
         brightness = 100;
     if (dimIndex >= DIM_CHOICES)
         dimIndex = 2;
+    if (autoLockIndex >= AUTOLOCK_CHOICES)
+        autoLockIndex = 0;
 }
 
 void settings::save()
@@ -60,12 +65,14 @@ void settings::save()
     prefs.putUChar("dim", dimIndex);
     prefs.putUChar("home", homePage);
     prefs.putUChar("ble", bleEnabled);
+    prefs.putUChar("alock", autoLockIndex);
     prefs.end();
 }
 
 uint16_t settings::dimMinutes(int index) { return DIM_MINUTES[constrain(index, 0, DIM_CHOICES - 1)]; }
 uint32_t settings::dimAfterMs() { return (uint32_t)DIM_MINUTES[dimIndex] * 60UL * 1000UL; }
 uint8_t settings::brightnessChoice(int index) { return BRIGHT_LEVELS[constrain(index, 0, BRIGHT_CHOICES - 1)]; }
+uint16_t settings::autoLockMinutes(int index) { return AUTOLOCK_MINUTES[constrain(index, 0, AUTOLOCK_CHOICES - 1)]; }
 
 // ---------------------------------------------------------------- clock
 // The system clock holds local time directly (no time zone), so gmtime() gives what the PC shows.
@@ -146,7 +153,9 @@ namespace
          "Hours", "Minutes", "not set",
          "Not connected", "Page %d",
          "Home page", "On", "Off", "Pair this device?", "Press: yes   Hold: no",
-         "Updating firmware", "Do not unplug", "Update failed"},
+         "Updating firmware", "Do not unplug", "Update failed",
+         "Lock now", "Auto-lock", "Locked", "Enter PIN", "Wrong PIN", "Wait %d s", "Locked with the PC", "Set a PIN in the app",
+         "Volume %d%%", "Muted", "Volume +", "Volume -"},
         // Magyar
         {"Beállítások", "Vissza", "Profil", "Felső sáv", "Kapcsolat", "Tekerőgomb", "Fényerő", "Halványítás", "Óra",
          "Nyelv", "Bluetooth",
@@ -158,7 +167,9 @@ namespace
          "Óra", "Perc", "nincs beállítva",
          "Nincs kapcsolat", "%d. oldal",
          "Kezdőoldal", "Be", "Ki", "Párosítás?", "Nyomás: igen   Tartás: nem",
-         "Frissítés", "Ne húzd ki", "Sikertelen frissítés"},
+         "Frissítés", "Ne húzd ki", "Sikertelen frissítés",
+         "Zárolás most", "Automatikus zár", "Zárolva", "Add meg a PIN-t", "Hibás PIN", "Várj %d mp-et", "A géppel együtt zárolva", "Állíts be PIN-t az appban",
+         "Hangerő %d%%", "Némítva", "Hangerő +", "Hangerő -"},
         // Deutsch
         {"Einstellungen", "Zurück", "Profil", "Kopfzeile", "Senden über", "Drehknopf", "Helligkeit", "Abdunkeln", "Uhr",
          "Sprache", "Bluetooth",
@@ -170,7 +181,9 @@ namespace
          "Stunden", "Minuten", "nicht gestellt",
          "Nicht verbunden", "Seite %d",
          "Startseite", "Ein", "Aus", "Gerät koppeln?", "Drücken: ja   Halten: nein",
-         "Firmware-Update", "Nicht abstecken", "Update fehlgeschlagen"},
+         "Firmware-Update", "Nicht abstecken", "Update fehlgeschlagen",
+         "Jetzt sperren", "Auto-Sperre", "Gesperrt", "PIN eingeben", "Falsche PIN", "Warte %d s", "Mit dem PC gesperrt", "PIN in der App festlegen",
+         "Lautstärke %d%%", "Stumm", "Lauter", "Leiser"},
         // Español
         {"Ajustes", "Atrás", "Perfil", "Barra superior", "Enviar por", "Rueda", "Brillo", "Atenuar", "Reloj",
          "Idioma", "Bluetooth",
@@ -182,7 +195,9 @@ namespace
          "Horas", "Minutos", "sin ajustar",
          "Sin conexión", "Página %d",
          "Página inicial", "Sí", "No", "¿Emparejar?", "Pulsar: sí   Mantener: no",
-         "Actualizando", "No desconectar", "Error al actualizar"},
+         "Actualizando", "No desconectar", "Error al actualizar",
+         "Bloquear ahora", "Bloqueo auto", "Bloqueado", "Introduce el PIN", "PIN incorrecto", "Espera %d s", "Bloqueado con el PC", "Pon un PIN en la app",
+         "Volumen %d%%", "Silencio", "Volumen +", "Volumen -"},
         // Français
         {"Réglages", "Retour", "Profil", "Barre du haut", "Envoi par", "Molette", "Luminosité", "Veille écran", "Horloge",
          "Langue", "Bluetooth",
@@ -194,7 +209,9 @@ namespace
          "Heures", "Minutes", "non réglée",
          "Non connecté", "Page %d",
          "Page d'accueil", "Oui", "Non", "Associer ?", "Appui : oui   Long : non",
-         "Mise à jour", "Ne pas débrancher", "Échec de la mise à jour"},
+         "Mise à jour", "Ne pas débrancher", "Échec de la mise à jour",
+         "Verrouiller", "Verrou auto", "Verrouillé", "Saisir le PIN", "PIN incorrect", "Attendre %d s", "Verrouillé avec le PC", "Définir un PIN dans l'app",
+         "Volume %d%%", "Muet", "Volume +", "Volume -"},
     };
     const char *const LANG_NAMES[settings::LANG_COUNT] = {"English", "Magyar", "Deutsch", "Español", "Français"};
 }

@@ -1,5 +1,6 @@
-// Electron main process: window, tray, serial-port selection, running PC actions, and updates from GitHub releases.
-const { app, BrowserWindow, Menu, Tray, ipcMain, dialog, shell, nativeImage, nativeTheme } = require("electron");
+// Electron main process: window, tray, serial-port selection, running PC actions, the PC's lock state and volume
+// for the pad, and updates from GitHub releases.
+const { app, BrowserWindow, Menu, Tray, ipcMain, dialog, shell, nativeImage, nativeTheme, powerMonitor } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -12,7 +13,7 @@ let win = null;
 let tray = null;
 let quitting = false;
 let preferredPortId = null;
-let settings = { closeToTray: false, startWithWindows: false, checkUpdates: true };
+let settings = { closeToTray: false, startWithWindows: false, checkUpdates: true, lockWithPc: true };
 
 function loadSettings() {
   try {
@@ -77,8 +78,15 @@ function createWindow() {
       callback("");
     }
   });
-  ses.setPermissionCheckHandler((_wc, permission) => permission === "serial");
-  ses.setDevicePermissionHandler((details) => details.deviceType === "serial");
+  // WebHID: only the pad, for its Bluetooth data channel (a vendor-defined report; keyboard reports stay with Windows)
+  ses.on("select-hid-device", (event, details, callback) => {
+    event.preventDefault();
+    const pad = details.deviceList.find((d) => Number(d.vendorId) === ESPRESSIF_VID);
+    callback(pad ? pad.deviceId : "");
+  });
+  ses.setPermissionCheckHandler((_wc, permission) => permission === "serial" || permission === "hid");
+  ses.setDevicePermissionHandler((details) =>
+    details.deviceType === "serial" || (details.deviceType === "hid" && Number(details.device && details.device.vendorId) === ESPRESSIF_VID));
   ses.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -190,6 +198,50 @@ function stopMediaWatch() {
   }
 }
 
+// ------------------------------------------------------------------ the PC's master volume
+// volume-watch.ps1 prints "VOL <percent> <muted>" on every change; the pad shows it when you turn the volume there.
+let volumeChild = null;
+let lastVolume = null;                // { percent, muted }
+
+function startVolumeWatch() {
+  if (process.platform !== "win32" || volumeChild) return;
+  try {
+    const script = fs.readFileSync(path.join(__dirname, "volume-watch.ps1"), "utf8");
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    volumeChild = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+      { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    let pending = "";
+    volumeChild.stdout.on("data", (chunk) => {
+      pending += chunk.toString("utf8");
+      let nl;
+      while ((nl = pending.indexOf("\n")) >= 0) {
+        const m = pending.slice(0, nl).trim().match(/^VOL (\d+) ([01])$/);
+        pending = pending.slice(nl + 1);
+        if (!m) continue;
+        lastVolume = { percent: Number(m[1]), muted: m[2] === "1" };
+        if (win && !win.isDestroyed()) win.webContents.send("volume", lastVolume);
+      }
+    });
+    volumeChild.on("error", () => { volumeChild = null; });
+    volumeChild.on("exit", () => { volumeChild = null; });
+  } catch { /* the pad just says "Volume +" / "Volume -" */ }
+}
+
+function stopVolumeWatch() {
+  if (volumeChild) {
+    try { volumeChild.kill(); } catch { /* already gone */ }
+    volumeChild = null;
+  }
+}
+
+// ------------------------------------------------------------------ the PC's lock state
+let pcLocked = false;
+
+function setPcLocked(locked) {
+  pcLocked = locked;
+  if (win && !win.isDestroyed()) win.webContents.send("pc-lock", pcLocked);
+}
+
 // ------------------------------------------------------------------ updates from GitHub releases
 // .github/workflows/release.yml publishes the installer, latest.yml (for electron-updater), firmware.bin and
 // firmware.json ({version, md5, size}) in one release per version.
@@ -264,6 +316,8 @@ async function latestFirmware() {
 
 // ------------------------------------------------------------------ IPC
 ipcMain.handle("get-media", () => lastMedia);
+ipcMain.handle("get-volume", () => lastVolume);
+ipcMain.handle("get-pc-lock", () => pcLocked);
 ipcMain.handle("set-preferred-port", (_e, portId) => {
   preferredPortId = typeof portId === "string" ? portId : null;
 });
@@ -275,7 +329,10 @@ ipcMain.handle("pick-file", async () => {
 ipcMain.handle("get-settings", () => settings);
 ipcMain.handle("set-settings", (_e, patch) => {
   const wasChecking = settings.checkUpdates;
-  settings = { ...settings, closeToTray: !!patch.closeToTray, startWithWindows: !!patch.startWithWindows, checkUpdates: patch.checkUpdates !== false };
+  settings = {
+    ...settings, closeToTray: !!patch.closeToTray, startWithWindows: !!patch.startWithWindows,
+    checkUpdates: patch.checkUpdates !== false, lockWithPc: patch.lockWithPc !== false,
+  };
   saveSettings();
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: settings.startWithWindows, args: ["--hidden"] });
   if (settings.closeToTray) ensureTray();
@@ -315,6 +372,9 @@ if (!app.requestSingleInstanceLock()) {
     if (app.isPackaged && settings.startWithWindows) app.setLoginItemSettings({ openAtLogin: true, args: ["--hidden"] });
     createWindow();
     startMediaWatch();
+    startVolumeWatch();
+    powerMonitor.on("lock-screen", () => setPcLocked(true));
+    powerMonitor.on("unlock-screen", () => setPcLocked(false));
     setTimeout(() => void checkAppUpdate(), 8000);
     setInterval(() => void checkAppUpdate(), CHECK_EVERY_MS);
     if (settings.closeToTray) ensureTray();
@@ -324,6 +384,6 @@ if (!app.requestSingleInstanceLock()) {
       win.webContents.executeJavaScript("window.__padAutoConnect && window.__padAutoConnect()", true).catch(() => {});
     });
   });
-  app.on("before-quit", () => { quitting = true; stopMediaWatch(); });
+  app.on("before-quit", () => { quitting = true; stopMediaWatch(); stopVolumeWatch(); });
   app.on("window-all-closed", () => app.quit());
 }

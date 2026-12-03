@@ -1,5 +1,6 @@
 // Line-based serial protocol used by the desktop app (desktop/src/lib/protocol.ts).
-// Same commands and replies as the first firmware, plus GET_INFO, SET_OUTPUT and BLE_FORGET.
+// Same commands and replies as the first firmware, plus GET_INFO, SET_OUTPUT, BLE_FORGET, the firmware update
+// (FW_*), the lock (LOCK, UNLOCK, PC_LOCK, SET_PIN) and SET_VOLUME. The pad also sends LOCKED:<1|2> and UNLOCKED.
 #include "app.h"
 #include "config.h"
 #include "hid.h"
@@ -203,9 +204,9 @@ namespace
         else if (cmd == "GET_INFO")
         {
             static const char *modes[] = {"AUTO", "USB", "BLE"};
-            Serial.printf("INFO:FW:%s:USB:%d:BLE:%d:OUT:%s:PROFILE:%d:OTA:1:SLOT:%s\n", FW_VERSION,
+            Serial.printf("INFO:FW:%s:USB:%d:BLE:%d:OUT:%s:PROFILE:%d:OTA:1:SLOT:%s:LOCK:%d:PIN:%d\n", FW_VERSION,
                           hid::usbReady() ? 1 : 0, hid::bleConnected() ? 1 : 0, modes[(int)hid::mode()],
-                          store::activeProfile, fwupdate::runningSlot());
+                          store::activeProfile, fwupdate::runningSlot(), lock::state(), lock::hasPin() ? 1 : 0);
         }
         else if (cmd.startsWith("FW_BEGIN:"))
         {
@@ -227,6 +228,33 @@ namespace
         else if (cmd == "FW_ABORT")
         {
             fwupdate::abort();
+        }
+        else if (cmd == "LOCK")
+        {
+            Serial.println(lock::lockNow() ? "ACK:LOCK" : "ERR:NO_PIN");
+        }
+        else if (cmd == "UNLOCK")
+        {
+            lock::unlock();
+            Serial.println("ACK:UNLOCK");
+        }
+        else if (cmd.startsWith("PC_LOCK:"))
+        {
+            lock::setPc(cmd.substring(8) == "1");
+            Serial.println("ACK:PC_LOCK");
+        }
+        else if (cmd.startsWith("SET_PIN:"))
+        {
+            // SET_PIN:<4..8 digits 1..9>, or SET_PIN: to remove the PIN
+            Serial.println(lock::setPin(cmd.c_str() + 8) ? "ACK:PIN" : "ERR:PIN_FORMAT");
+        }
+        else if (cmd.startsWith("SET_VOLUME:"))
+        {
+            // SET_VOLUME:<0..100>:<1 if muted>
+            String rest = cmd.substring(11);
+            int colon = rest.indexOf(':');
+            volume::fromPc(rest.toInt(), colon >= 0 && rest.substring(colon + 1) == "1");
+            Serial.println("ACK:VOLUME");
         }
         else if (cmd.startsWith("SET_OUTPUT:"))
         {
@@ -486,6 +514,18 @@ namespace
 
 void protocol::poll()
 {
+    // Over Bluetooth the app may only report the PC's volume and lock state, nothing that changes the pad.
+    char ble[40];
+    if (blehid::takeCommand(ble, sizeof(ble)))
+    {
+        if (strncmp(ble, "PC_LOCK:", 8) == 0)
+            lock::setPc(ble[8] == '1');
+        else if (strncmp(ble, "SET_VOLUME:", 11) == 0)
+        {
+            const char *colon = strchr(ble + 11, ':');
+            volume::fromPc(atoi(ble + 11), colon && colon[1] == '1');
+        }
+    }
     while (Serial.available())
     {
         char c = (char)Serial.read();

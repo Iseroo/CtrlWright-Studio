@@ -3,13 +3,14 @@ import { Icon, Logo } from "./components/Icon";
 import { PadPreview } from "./components/PadPreview";
 import { ActionEditor, SlotEditor } from "./components/SlotEditor";
 import {
-  defaultProfile, emptySlot, exportProfile, importProfile, MAX_PAGES, MAX_SLOTS, sameOnDevice, SLOTS_PER_PAGE,
+  defaultProfile, emptySlot, exportProfile, importProfile, LOCK_EVENT, MAX_PAGES, MAX_SLOTS, sameOnDevice, SLOTS_PER_PAGE,
   type ActionMap, type PadProfile, type PcAction, type Profile, type Slot,
 } from "./lib/model";
 import { isNewer, readFirmwareFile, type FirmwareFile } from "./lib/firmware";
-import { DeviceClient, type DeviceInfo, type OutputMode } from "./lib/protocol";
+import { BleLink } from "./lib/blelink";
+import { DeviceClient, type DeviceInfo, type LockState, type OutputMode } from "./lib/protocol";
 import { MockTransport, WebSerialTransport, type Transport } from "./lib/transport";
-import type { AppSettings, AppUpdate, LatestFirmware, NativePort } from "./native";
+import type { AppSettings, AppUpdate, LatestFirmware, NativePort, PcVolume } from "./native";
 
 type View = "keys" | "actions" | "device" | "activity";
 interface LogLine { time: string; kind: "tx" | "rx" | "note"; text: string }
@@ -78,6 +79,8 @@ export function App() {
   const setFwState = (next: FwState) => { fwPhase.current = next.phase; setFw(next); };
   const [appUpdate, setAppUpdate] = useState<AppUpdate>({ state: "none" });
   const [fwOffer, setFwOffer] = useState<LatestFirmware | null>(null);
+  const [pinInput, setPinInput] = useState("");
+  const [bleLinked, setBleLinked] = useState(false);
 
   const client = useRef<DeviceClient | null>(null);
   const mock = useRef<MockTransport | null>(null);
@@ -93,6 +96,10 @@ export function App() {
   const sending = useRef(false);
   const lastEditAt = useRef(0);
   const media = useRef("");
+  const volume = useRef<PcVolume | null>(null);
+  const pcLocked = useRef(false);
+  const lockWithPc = useRef(true);
+  const ble = useRef<BleLink | null>(null);
   const portName = useRef("USB serial port");
 
   useEffect(() => store("actions", actions), [actions]);
@@ -220,6 +227,19 @@ export function App() {
     setConn({ state: "on", name, info: { ...info, profile: active } });
   }, []);
 
+  /** Tell the pad (over USB, or over Bluetooth when there is no cable) whether the PC is locked and how loud it is. */
+  const sendPcState = useCallback(async (c: DeviceClient | null) => {
+    const locked = lockWithPc.current && pcLocked.current;
+    const v = volume.current;
+    if (c) {
+      await c.setPcLock(locked);
+      if (v) await c.setVolume(v.percent, v.muted);
+    } else if (ble.current?.connected) {
+      await ble.current.setPcLock(locked);
+      if (v) await ble.current.setVolume(v.percent, v.muted);
+    }
+  }, []);
+
   const attach = useCallback(async (transport: Transport) => {
     setConn({ state: "connecting" });
     const c = new DeviceClient(transport);
@@ -230,6 +250,9 @@ export function App() {
         setTimeout(() => setFlash((f) => (f === e.slot ? null : f)), 500);
       } else if (e.type === "event") {
         void runPcAction(e.name);
+      } else if (e.type === "lock") {
+        setConn((cur) => (cur.state === "on" ? { ...cur, info: { ...cur.info, lock: e.state } } : cur));
+        note("note", e.state === "none" ? "The pad was unlocked." : e.state === "pc" ? "The pad locked with the PC." : "The pad was locked.");
       } else if (e.type === "profile") {
         // someone picked another profile in the pad's own menu: show that one
         void c.info().then((info) => loadFromPad(c, transport.name, info)).catch(fail);
@@ -254,6 +277,7 @@ export function App() {
       }
       void c.setTime();
       void c.setMedia(media.current);
+      void sendPcState(c);
     } catch (err) {
       await transport.close().catch(() => {});
       client.current = null;
@@ -261,7 +285,7 @@ export function App() {
       setConn({ state: "off" });
       fail(err);
     }
-  }, [fail, loadFromPad, note, runPcAction, toast]);
+  }, [fail, loadFromPad, note, runPcAction, sendPcState, toast]);
 
   const connect = useCallback(async (portId?: string) => {
     if (SIMULATE) {
@@ -300,12 +324,51 @@ export function App() {
       media.current = text;
       void client.current?.setMedia(text);
     });
+    native.onVolume((v) => {
+      volume.current = v;
+      if (client.current) void client.current.setVolume(v.percent, v.muted);
+      else void ble.current?.setVolume(v.percent, v.muted);
+    });
+    native.onPcLock((locked) => {
+      pcLocked.current = locked;
+      if (!lockWithPc.current) return;
+      if (client.current) void client.current.setPcLock(locked);
+      else void ble.current?.setPcLock(locked);
+    });
+    // Bluetooth: the pad's data channel, used when it is not connected by cable
+    const link = new BleLink();
+    ble.current = link;
+    link.onChange = (on) => {
+      setBleLinked(on);
+      note("note", on ? "The pad is reachable over Bluetooth (volume and PC lock go that way without the cable)." : "The pad's Bluetooth link went away.");
+      if (on && !client.current) void sendPcState(null);
+    };
+    void link.find();
     void native.getSettings().then(setSettings);
     void native.version().then(setVersion);
     native.onAppUpdate(setAppUpdate);
     window.__padAutoConnect = () => { void connect(); };
     return () => { window.__padAutoConnect = undefined; };
-  }, [connect]);
+  }, [connect, note, sendPcState]);
+
+  useEffect(() => {
+    if (!settings) return;
+    const was = lockWithPc.current;
+    lockWithPc.current = settings.lockWithPc !== false;
+    if (was !== lockWithPc.current && pcLocked.current) void sendPcState(client.current);
+  }, [settings, sendPcState]);
+
+  // Bluetooth only: look for the pad now and then, and repeat the volume (the pad treats it as stale after 15 s)
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (client.current) return;
+      const link = ble.current;
+      if (!link) return;
+      if (!link.connected) void link.find();
+      else if (volume.current) void link.setVolume(volume.current.percent, volume.current.muted);
+    }, 10 * 1000);
+    return () => clearInterval(id);
+  }, []);
 
   // on connecting: is there newer firmware for the pad in the latest GitHub release?
   const padFirmware = conn.state === "on" && conn.info.ota ? conn.info.firmware : null;
@@ -328,7 +391,10 @@ export function App() {
   useEffect(() => {
     if (!connected) return;
     const clockId = setInterval(() => { void client.current?.setTime(); }, 10 * 60 * 1000);
-    const mediaId = setInterval(() => { void client.current?.setMedia(media.current); }, 10 * 1000);
+    const mediaId = setInterval(() => {
+      void client.current?.setMedia(media.current);
+      if (volume.current) void client.current?.setVolume(volume.current.percent, volume.current.muted);
+    }, 10 * 1000);
     return () => { clearInterval(clockId); clearInterval(mediaId); };
   }, [connected]);
 
@@ -473,6 +539,35 @@ export function App() {
     }
   };
 
+  const setLockState = (lock: LockState, pin?: boolean) =>
+    setConn((cur) => (cur.state === "on" ? { ...cur, info: { ...cur.info, lock, pin: pin ?? cur.info.pin } } : cur));
+
+  const lockPad = async () => {
+    try {
+      await client.current?.lockNow();
+      setLockState("pin");
+    } catch (err) { fail(err); }
+  };
+
+  const unlockPad = async () => {
+    try {
+      await client.current?.unlock();
+      setLockState("none");
+      toast("ok", "The pad is unlocked.");
+    } catch (err) { fail(err); }
+  };
+
+  const savePin = async (pin: string) => {
+    const c = client.current;
+    if (!c || conn.state !== "on") return;
+    try {
+      await c.setPin(pin);
+      setLockState(!pin && conn.info.lock === "pin" ? "none" : conn.info.lock, !!pin);
+      setPinInput("");
+      toast("ok", pin ? "The pad's PIN is set." : "The PIN is removed: the pad no longer locks with a PIN.");
+    } catch (err) { fail(err); }
+  };
+
   const updateSettings = async (patch: Partial<AppSettings>) => {
     if (!window.native || !settings) return;
     setSettings(await window.native.setSettings({ ...settings, ...patch }));
@@ -481,7 +576,7 @@ export function App() {
   // every action name used by a key, plus any that already has a definition
   const actionNames = useMemo(() => {
     const names = new Set<string>(Object.keys(actions));
-    profile.slots.forEach((s) => { if (s.type === "CDC" && s.event && !s.event.startsWith("PAGE:")) names.add(s.event); });
+    profile.slots.forEach((s) => { if (s.type === "CDC" && s.event && !s.event.startsWith("PAGE:") && s.event !== LOCK_EVENT) names.add(s.event); });
     return [...names].sort();
   }, [actions, profile]);
   const usedBy = (name: string) =>
@@ -514,9 +609,10 @@ export function App() {
           )}
           <span className={`status ${connected ? "on" : busy ? "connecting" : "off"}`}>
             <i />
-            {conn.state === "on" ? <><b>{conn.name}</b><span>firmware {conn.info.firmware}</span></>
+            {conn.state === "on" ? <><b>{conn.name}</b><span>firmware {conn.info.firmware}</span>
+              {conn.info.lock !== "none" && <span className="locked" title="The pad is locked"><Icon name="lock" size={13} />Locked</span>}</>
               : conn.state === "loading" ? <b>Reading the pad…</b>
-              : conn.state === "connecting" ? <b>Connecting…</b> : <b>Not connected</b>}
+              : conn.state === "connecting" ? <b>Connecting…</b> : bleLinked ? <b>Bluetooth only</b> : <b>Not connected</b>}
           </span>
           {connected ? (
             <button type="button" className="btn" onClick={disconnect}>Disconnect</button>
@@ -687,6 +783,54 @@ export function App() {
               </div>
               <p className="help">Automatic uses USB when the pad is plugged into a computer, and Bluetooth otherwise.</p>
               <button type="button" className="btn" disabled={!info || legacy} onClick={forgetBonds}>Forget Bluetooth pairings</button>
+            </div>
+            <div className="card">
+              <h2>Lock</h2>
+              {!info ? <p className="help">Connect the pad to set its PIN.</p> : !info.lockable ? (
+                <p className="help">Firmware {legacy ? "this old" : info.firmware} cannot lock. Update the pad to 2.7.0 or later.</p>
+              ) : (
+                <>
+                  <dl className="facts">
+                    <dt>State</dt>
+                    <dd>{info.lock === "none" ? "Unlocked" : info.lock === "pc" ? "Locked with the PC" : "Locked with the PIN"}</dd>
+                    <dt>PIN</dt><dd>{info.pin ? "Set" : "Not set"}</dd>
+                  </dl>
+                  <div className="row wrap">
+                    {info.lock === "none" ? (
+                      <button type="button" className="btn" disabled={!info.pin} onClick={() => void lockPad()}
+                        title={info.pin ? "Locks the pad until the PIN is entered on it" : "Set a PIN first"}>
+                        <Icon name="lock" size={15} />Lock the pad now
+                      </button>
+                    ) : (
+                      <button type="button" className="btn primary" onClick={() => void unlockPad()}>
+                        <Icon name="unlock" size={15} />Unlock the pad
+                      </button>
+                    )}
+                  </div>
+                  <label htmlFor="pad-pin">{info.pin ? "New PIN" : "PIN"}</label>
+                  <div className="pin-row">
+                    <input id="pad-pin" className="input" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8}
+                      value={pinInput} placeholder="4 to 8 digits" onChange={(e) => setPinInput(e.target.value.replace(/[^1-9]/g, "").slice(0, 8))}
+                      onKeyDown={(e) => { if (e.key === "Enter" && pinInput.length >= 4) void savePin(pinInput); }} />
+                    <button type="button" className="btn primary" disabled={pinInput.length < 4} onClick={() => void savePin(pinInput)}>
+                      {info.pin ? "Change PIN" : "Set PIN"}
+                    </button>
+                    {info.pin && <button type="button" className="btn ghost" onClick={() => void savePin("")}>Remove PIN</button>}
+                  </div>
+                  <p className="help">
+                    Digits 1 to 9 only: on the pad, the nine keys type the digits, turning the knob deletes one and pressing it confirms.
+                    Lock the pad from its menu, with a "Lock pad" key or here. After 5 wrong PINs the pad makes you wait. This app can always
+                    unlock it.
+                  </p>
+                  {settings && (
+                    <label className="check">
+                      <input type="checkbox" checked={settings.lockWithPc !== false} onChange={(e) => updateSettings({ lockWithPc: e.target.checked })} />
+                      Lock the pad when this PC locks (Windows + L), and unlock it when the PC unlocks. Works over USB, and over Bluetooth
+                      while this app runs.
+                    </label>
+                  )}
+                </>
+              )}
             </div>
             <div className="card">
               <h2>Firmware update</h2>

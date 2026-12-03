@@ -6,12 +6,12 @@ Configures the pad and runs "PC actions". Nothing else needs to be installed to 
 
 | File | Use |
 |---|---|
-| `release/CtrlWrightStudio-Portable-1.6.0.exe` | Portable: copy anywhere and double-click. |
-| `release/CtrlWrightStudio-Setup-1.6.0.exe` | Installer: Start-menu entry, uninstaller, optional "start with Windows", **updates itself**. |
+| `release/CtrlWrightStudio-Portable-1.7.0.exe` | Portable: copy anywhere and double-click. |
+| `release/CtrlWrightStudio-Setup-1.7.0.exe` | Installer: Start-menu entry, uninstaller, optional "start with Windows", **updates itself**. |
 
 Both are about 110 MB because they carry their own browser engine (Electron). Neither is code-signed, so Windows SmartScreen may ask "More info → Run anyway" the first time.
 
-Status: both files build and the app starts. 1.4.0 updated a real pad's firmware (2.5.0) over USB. 1.6.0 adds updates from GitHub releases; its update flow is tested against a simulated pad and a stand-in release, not yet against a real release. It needs firmware 2.3 or later for pictures, profiles and now-playing, and 2.5.0 or later to update the pad's firmware from the app.
+Status: both files build and the app starts. 1.4.0 updated a real pad's firmware (2.5.0) over USB. 1.6.0 added updates from GitHub releases. 1.7.0 adds the pad's lock and sends the PC's volume and lock state to it; this is tested against a simulated pad, not yet on the real pad, and the Bluetooth part needs the pad to test at all. It needs firmware 2.3 or later for pictures, profiles and now-playing, 2.5.0 or later to update the pad's firmware from the app, and 2.7.0 or later for the lock and the volume display.
 
 ## Updates
 
@@ -30,6 +30,11 @@ Releases are published on [GitHub](https://github.com/Iseroo/CtrlWright-Studio/r
 5. **PC actions** are kept on this computer: a key sends a name, the app starts a program, opens a file or website, or runs a command.
 6. **Pad & app**: where key presses go, forget Bluetooth pairings, **firmware update** (the newest release with one click, or choose a `firmware.bin`; the pad installs it and restarts, the app reconnects), backup to / restore from a file, a picture self-test, tray and autostart options.
 7. While connected, the app keeps the pad's clock right and tells it what Windows is playing (shown when the pad's top bar is set to "Now playing").
+8. **Lock** (under Pad & app): set, change or remove the pad's PIN (4 to 8 digits, 1 to 9), lock the pad, or unlock it. The app is never locked out: it can always unlock the pad. A key can also be set to **Lock pad**.
+9. **Lock with the PC** (on by default): when Windows locks (Windows + L, or after it has been idle), the pad locks; when Windows unlocks, the pad does too.
+10. **Volume**: the app reports the Windows volume to the pad, which shows it when you change the volume there.
+
+Over Bluetooth there is no serial port, so only items 9 and 10 work without the cable: the app sends them through a vendor-defined report in the pad's Bluetooth HID descriptor (WebHID). The app has to be running and the pad paired with this PC. The title bar then says "Bluetooth only".
 
 
 ## Building it yourself
@@ -56,11 +61,13 @@ npm run dist
 
 | Path | Job |
 |---|---|
-| `electron/main.cjs` | window, tray, serial-port choice, running PC actions, now-playing feed |
+| `electron/main.cjs` | window, tray, serial-port choice, running PC actions, now-playing feed, PC volume and lock state, updates |
 | `electron/media-watch.ps1` | asks Windows what is playing |
+| `electron/volume-watch.ps1` | reads the Windows master volume |
 | `electron/preload.cjs` | the few functions the page may call in the main process |
 | `src/lib/protocol.ts` | the pad's serial protocol (same as `firmware/src/protocol.cpp`) |
 | `src/lib/transport.ts` | Web Serial port, and the simulated pad used in development |
+| `src/lib/blelink.ts` | the pad's Bluetooth data channel (WebHID) for volume and lock state |
 | `src/lib/firmware.ts` | checks a firmware file and computes its MD5 for the update |
 | `src/lib/model.ts`, `keys.ts` | profile data, key codes, image conversion, backup files |
 | `src/App.tsx`, `src/components/` | the interface: connection, auto-save, undo/redo, profiles |

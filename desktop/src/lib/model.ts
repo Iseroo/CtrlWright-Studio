@@ -43,7 +43,10 @@ export interface PcAction {
 }
 export type ActionMap = Record<string, PcAction>;
 
-export type SlotKind = "shortcut" | "media" | "sequence" | "action" | "page" | "empty";
+export type SlotKind = "shortcut" | "media" | "sequence" | "action" | "page" | "lock" | "empty";
+
+/** The CDC event of a "Lock pad" key: the pad handles it itself (firmware/src/macro.cpp). */
+export const LOCK_EVENT = "LOCK";
 
 export function emptySlot(): Slot {
   return { type: "HID", label: "", mods: 0, keys: new Array(MAX_KEYS).fill(0), event: "", steps: [], image: null, deviceHasImage: false };
@@ -72,7 +75,7 @@ export function defaultProfile(): Profile {
 
 export function slotKind(s: Slot): SlotKind {
   if (s.type === "SEQ") return "sequence";
-  if (s.type === "CDC") return s.event.startsWith("PAGE:") ? "page" : "action";
+  if (s.type === "CDC") return s.event.startsWith("PAGE:") ? "page" : s.event === LOCK_EVENT ? "lock" : "action";
   const used = s.keys.filter(Boolean);
   if (used.length === 0 && s.mods === 0) return s.label || s.image || s.deviceHasImage ? "shortcut" : "empty";
   if (used.length > 0 && used.every(isMediaKey)) return "media";
@@ -85,6 +88,7 @@ export function slotSummary(s: Slot): string {
     case "sequence": return `${s.steps.length} step sequence`;
     case "action": return s.event ? `PC action "${s.event}"` : "PC action";
     case "page": return `Go to page ${Number(s.event.slice(5)) + 1}`;
+    case "lock": return "Lock the pad";
     case "empty": return "Empty";
     default: return comboLabel(s.mods, s.keys) || "No keys set";
   }

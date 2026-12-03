@@ -11,13 +11,15 @@ namespace
 {
     enum Screen : int
     {
-        SC_MAIN, SC_PROFILE, SC_TOPBAR, SC_HOME, SC_OUTPUT, SC_KNOB, SC_BRIGHT, SC_DIM, SC_CLOCK, SC_LANGUAGE, SC_BLUETOOTH
+        SC_MAIN, SC_PROFILE, SC_TOPBAR, SC_HOME, SC_OUTPUT, SC_KNOB, SC_BRIGHT, SC_DIM, SC_CLOCK, SC_LANGUAGE, SC_BLUETOOTH,
+        SC_LOCK, SC_AUTOLOCK
     };
     // main list, in this order; the last row is "Back"
-    const Screen MAIN_ITEMS[] = {SC_PROFILE, SC_TOPBAR, SC_HOME, SC_OUTPUT, SC_KNOB, SC_BRIGHT, SC_DIM, SC_CLOCK, SC_LANGUAGE, SC_BLUETOOTH};
+    const Screen MAIN_ITEMS[] = {SC_LOCK, SC_PROFILE, SC_TOPBAR, SC_HOME, SC_OUTPUT, SC_KNOB, SC_BRIGHT, SC_DIM, SC_AUTOLOCK, SC_CLOCK,
+                                 SC_LANGUAGE, SC_BLUETOOTH};
     const int MAIN_COUNT = sizeof(MAIN_ITEMS) / sizeof(MAIN_ITEMS[0]);
 
-    const int MAX_ROWS = 12;
+    const int MAX_ROWS = 14;
     ui::MenuRow rows[MAX_ROWS];
     char text[MAX_ROWS][28];
     char valueText[MAX_ROWS][28];
@@ -36,6 +38,15 @@ namespace
     const char *outputName(int mode)
     {
         return mode == 1 ? tr(S_USB) : (mode == 2 ? tr(S_BLUETOOTH) : tr(S_AUTO));
+    }
+
+    void autoLockName(int index, char *out, size_t n)
+    {
+        int minutes = settings::autoLockMinutes(index);
+        if (minutes == 0)
+            snprintf(out, n, "%s", tr(S_NEVER));
+        else
+            snprintf(out, n, tr(S_MINUTES_FMT), minutes);
     }
 
     void dimName(int index, char *out, size_t n)
@@ -61,6 +72,8 @@ namespace
         case SC_CLOCK: return S_CLOCK;
         case SC_LANGUAGE: return S_LANGUAGE;
         case SC_BLUETOOTH: return S_BLUETOOTH;
+        case SC_LOCK: return S_LOCK_NOW;
+        case SC_AUTOLOCK: return S_AUTOLOCK;
         default: return S_SETTINGS;
         }
     }
@@ -101,6 +114,13 @@ namespace
             }
             break;
         case SC_LANGUAGE: snprintf(out, n, "%s", languageName(settings::language)); break;
+        case SC_LOCK: snprintf(out, n, "%s", lock::hasPin() ? "" : tr(S_NO_PIN)); break;
+        case SC_AUTOLOCK:
+            if (lock::hasPin())
+                autoLockName(settings::autoLockIndex, out, n);
+            else
+                snprintf(out, n, "%s", tr(S_NOT_SET));
+            break;
         case SC_BLUETOOTH:
             snprintf(out, n, "%s", forgotten ? tr(S_DONE) : tr(settings::bleEnabled ? S_ON : S_OFF));
             break;
@@ -171,6 +191,15 @@ namespace
             for (int i = 0; i < settings::LANG_COUNT; i++)
                 add(languageName(i), nullptr, i == settings::language);
             break;
+        case SC_AUTOLOCK:
+            for (int i = 0; i < settings::AUTOLOCK_CHOICES; i++)
+            {
+                autoLockName(i, buf, sizeof(buf));
+                add(buf, nullptr, i == settings::autoLockIndex);
+            }
+            break;
+        case SC_LOCK:
+            break;
         case SC_BLUETOOTH:
             add(tr(S_ON), nullptr, settings::bleEnabled);
             add(tr(S_OFF), nullptr, !settings::bleEnabled);
@@ -205,6 +234,7 @@ namespace
             return settings::BRIGHT_CHOICES - 1;
         case SC_DIM: return settings::dimIndex;
         case SC_LANGUAGE: return settings::language;
+        case SC_AUTOLOCK: return settings::autoLockIndex;
         default: return 0;
         }
     }
@@ -239,6 +269,7 @@ namespace
             break;
         case SC_DIM: settings::dimIndex = (uint8_t)index; break;
         case SC_LANGUAGE: settings::language = (uint8_t)index; break;
+        case SC_AUTOLOCK: settings::autoLockIndex = (uint8_t)index; break;
         case SC_BLUETOOTH:
             if (index == 2)
             {
@@ -327,6 +358,12 @@ void menu::click()
             return;
         }
         selMain = sel;
+        if (MAIN_ITEMS[sel] == SC_LOCK)              // an action, not a list
+        {
+            if (lock::hasPin())
+                lock::lockNow();                     // closes the menu and shows the lock screen
+            return;
+        }
         screen = MAIN_ITEMS[sel];
         sel = currentChoice(screen);
         draw();

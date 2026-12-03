@@ -15,14 +15,22 @@ export interface DeviceInfo {
   output: OutputMode;
   profile: number;       // active profile on the pad (0 for firmware without profiles)
   ota: boolean;          // the pad can update its own firmware (2.5.0 and later)
+  lock: LockState;       // "none" for firmware before 2.7.0
+  pin: boolean;          // a PIN is set on the pad
+  lockable: boolean;     // the firmware knows about locking (2.7.0 and later)
 }
+
+/** none: unlocked. pc: locked because the PC is locked. pin: locked until the PIN (or the app) unlocks it. */
+export type LockState = "none" | "pc" | "pin";
+const LOCK_STATES: LockState[] = ["none", "pc", "pin"];
 
 export type DeviceEvent =
   | { type: "fired"; slot: number }
   | { type: "select"; page: number; slot: number }
   | { type: "page"; page: number }
   | { type: "event"; name: string }
-  | { type: "profile"; index: number };          // the profile was switched on the pad itself
+  | { type: "profile"; index: number }           // the profile was switched on the pad itself
+  | { type: "lock"; state: LockState };          // the pad locked or unlocked
 
 interface Pending {
   match: (line: string) => boolean;
@@ -45,7 +53,7 @@ export class DeviceClient {
   }
 
   private handleLine(line: string) {
-    if (!/^(STEP:|SLOT:|ACK:IMG_DATA|ACK:FW_DATA|IMGD:|ACK:MEDIA|ACK:TIME)/.test(line)) this.onLog("rx", line);
+    if (!/^(STEP:|SLOT:|ACK:IMG_DATA|ACK:FW_DATA|IMGD:|ACK:MEDIA|ACK:TIME|ACK:VOLUME|ACK:PC_LOCK)/.test(line)) this.onLog("rx", line);
     if (this.collector) this.collector(line);
     if (this.pending && this.pending.match(line)) {
       const p = this.pending;
@@ -61,6 +69,8 @@ export class DeviceClient {
     } else if (line.startsWith("EVENT:")) this.onEvent({ type: "event", name: line.slice(6) });
     else if (/^PAGE:\d+$/.test(line)) this.onEvent({ type: "page", page: Number(line.slice(5)) });
     else if (/^PROFILE:\d+$/.test(line)) this.onEvent({ type: "profile", index: Number(line.slice(8)) });
+    else if (/^LOCKED:[12]$/.test(line)) this.onEvent({ type: "lock", state: LOCK_STATES[Number(line.slice(7))] });
+    else if (line === "UNLOCKED") this.onEvent({ type: "lock", state: "none" });
   }
 
   /** Run one exchange at a time, in order. */
@@ -110,16 +120,17 @@ export class DeviceClient {
   async info(): Promise<DeviceInfo> {
     try {
       const line = await this.exclusive(() => this.ask("GET_INFO", (l) => l.startsWith("INFO:"), 700));
-      // INFO:FW:<v>:USB:<0|1>:BLE:<0|1>:OUT:<mode>:PROFILE:<n>[:OTA:1:SLOT:<app0|app1>]
+      // INFO:FW:<v>:USB:<0|1>:BLE:<0|1>:OUT:<mode>:PROFILE:<n>[:OTA:1:SLOT:<app0|app1>][:LOCK:<0|1|2>:PIN:<0|1>]
       const f = line.split(":");
       const v: Record<string, string> = {};
       for (let i = 1; i + 1 < f.length; i += 2) v[f[i]] = f[i + 1];
       return {
         firmware: v.FW ?? "?", usb: v.USB === "1", ble: v.BLE === "1", output: (v.OUT as OutputMode) ?? "AUTO",
         profile: Number(v.PROFILE) || 0, ota: v.OTA === "1",
+        lock: LOCK_STATES[Number(v.LOCK)] ?? "none", pin: v.PIN === "1", lockable: v.LOCK !== undefined,
       };
     } catch {
-      return { firmware: "legacy", usb: true, ble: false, output: "USB", profile: 0, ota: false };
+      return { firmware: "legacy", usb: true, ble: false, output: "USB", profile: 0, ota: false, lock: "none", pin: false, lockable: false };
     }
   }
 
@@ -169,6 +180,35 @@ export class DeviceClient {
     try {
       await this.exclusive(() => this.ask(`SET_MEDIA:${limitBytes(padText(text), 120)}`, (l) => l === "ACK:MEDIA", 600, true));
     } catch { /* older firmware: no now-playing text */ }
+  }
+
+  /** Lock the pad until its PIN is entered (or the app unlocks it). Fails if no PIN is set. */
+  async lockNow() {
+    const reply = await this.request("LOCK", "ACK:LOCK");
+    if (reply.startsWith("ERR:")) throw new Error("Set a PIN first.");
+  }
+
+  async unlock() { await this.request("UNLOCK", "ACK:UNLOCK"); }
+
+  /** Tell the pad whether the PC is locked: it locks and unlocks with the PC. */
+  async setPcLock(locked: boolean) {
+    try {
+      await this.exclusive(() => this.ask(`PC_LOCK:${locked ? 1 : 0}`, (l) => l === "ACK:PC_LOCK", 800, true));
+    } catch { /* older firmware */ }
+  }
+
+  /** Set the pad's PIN (4 to 8 digits, each 1 to 9), or remove it with "". */
+  async setPin(pin: string) {
+    if (pin && !/^[1-9]{4,8}$/.test(pin)) throw new Error("The PIN must be 4 to 8 digits, each from 1 to 9.");
+    const reply = await this.request(`SET_PIN:${pin}`, "ACK:PIN");
+    if (reply.startsWith("ERR:")) throw new Error("The pad did not accept the PIN.");
+  }
+
+  /** The PC's master volume, so the pad can show it when it changes the volume. Send on change and as a keep-alive. */
+  async setVolume(percent: number, muted: boolean) {
+    try {
+      await this.exclusive(() => this.ask(`SET_VOLUME:${Math.round(percent)}:${muted ? 1 : 0}`, (l) => l === "ACK:VOLUME", 600, true));
+    } catch { /* older firmware */ }
   }
 
   /** The profiles stored on the pad. Firmware without profiles reports a single one. */

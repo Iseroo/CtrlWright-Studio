@@ -9,6 +9,14 @@ contextBridge.exposeInMainWorld("native", {
     ipcRenderer.on("media", (_e, text) => cb(text));
     ipcRenderer.invoke("get-media").then((text) => cb(text || ""));
   },
+  onVolume: (cb) => {
+    ipcRenderer.on("volume", (_e, v) => cb(v));
+    ipcRenderer.invoke("get-volume").then((v) => v && cb(v));
+  },
+  onPcLock: (cb) => {
+    ipcRenderer.on("pc-lock", (_e, locked) => cb(locked));
+    ipcRenderer.invoke("get-pc-lock").then(cb);
+  },
   runAction: (action) => ipcRenderer.invoke("run-action", action),
   pickFile: () => ipcRenderer.invoke("pick-file"),
   getSettings: () => ipcRenderer.invoke("get-settings"),

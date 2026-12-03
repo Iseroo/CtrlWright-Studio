@@ -30,6 +30,7 @@ namespace
         delay(15);
         hid::consumerRelease();
         delay(8);
+        volume::changedByPad(usage);
     }
 }
 
@@ -141,6 +142,7 @@ void setup()
     ui::begin();
     ui::drawAll();
     ui::message("v" FW_VERSION, ui::Tone::Normal, 3000);    // version first, then the clock takes over
+    lock::begin();                                          // shows the lock screen if it was locked at power-off
     hid::begin();
 }
 
@@ -154,8 +156,34 @@ void loop()
     }
 
     input::poll();
+    lock::tick();
 
     uint8_t key;
+    if (lock::locked())                 // only the PIN: keys are digits 1..9, turning deletes, a press enters
+    {
+        while (input::nextKeyPress(key))
+        {
+            ui::activity();
+            lock::key(key + 1);
+        }
+        if (input::encoderDelta() != 0)
+        {
+            ui::activity();
+            lock::backspace();
+        }
+        if (input::buttonEvent() == input::Button::Click)
+        {
+            ui::activity();
+            lock::submit();
+        }
+        uint32_t pin = 0;
+        if (hid::pairingPending(pin))   // nobody pairs a new device with a locked pad
+            hid::answerPairing(false);
+        protocol::poll();
+        ui::tick();
+        delay(1);
+        return;
+    }
     while (input::nextKeyPress(key))
     {
         ui::activity();

@@ -1,7 +1,9 @@
 #include "app.h"
 #include "config.h"
 #include "hid.h"
+#include "settings.h"
 #include "store.h"
+#include "ui.h"
 
 namespace
 {
@@ -44,6 +46,7 @@ namespace
                 delay(TAP_HOLD_MS);
                 hid::consumerRelease();
                 delay(10);
+                volume::changedByPad(usage);
             }
             return;
         }
@@ -115,6 +118,12 @@ bool macro::run(int globalIdx)
             int page = atoi(s.cdcEvent + 5);
             app::switchPage(page);
             Serial.printf("EVENT:PAGE_SWITCH:%d\n", page);
+            return true;
+        }
+        if (strcmp(s.cdcEvent, "LOCK") == 0)                  // "Lock pad" key
+        {
+            if (!lock::lockNow())
+                ui::message(tr(S_NO_PIN), ui::Tone::Bad, 2500);
             return true;
         }
         Serial.printf("EVENT:%s\n", s.cdcEvent);

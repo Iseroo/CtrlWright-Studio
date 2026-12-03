@@ -6,6 +6,8 @@
 namespace
 {
     // Report 1: keyboard (8 bytes).  Report 2: one 16-bit consumer (media) usage.
+    // Report 3: a vendor-defined 32-byte output report. CtrlWright Studio writes short text commands to it
+    // ("SET_VOLUME:<pct>:<muted>", "PC_LOCK:<0|1>") when the pad is connected only over Bluetooth.
     const uint8_t REPORT_MAP[] = {
         0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01,
         0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
@@ -17,6 +19,31 @@ namespace
         0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x02,
         0x15, 0x00, 0x26, 0xFF, 0x03, 0x19, 0x00, 0x2A, 0xFF, 0x03, 0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
         0xC0,
+        0x06, 0x60, 0xFF, 0x09, 0x61, 0xA1, 0x01, 0x85, 0x03,
+        0x09, 0x62, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x20, 0x91, 0x02,
+        0xC0,
+    };
+
+    // the BLE task stores a command here; the main loop takes it (see blehid::takeCommand)
+    const size_t CMD_MAX = 32;
+    char cmdBuf[CMD_MAX + 1];
+    volatile bool cmdReady = false;
+    portMUX_TYPE cmdLock = portMUX_INITIALIZER_UNLOCKED;
+
+    class RawOut : public NimBLECharacteristicCallbacks
+    {
+        void onWrite(NimBLECharacteristic *c) override
+        {
+            std::string v = c->getValue();
+            size_t n = 0;
+            while (n < v.size() && n < CMD_MAX && v[n] != '\0' && v[n] != '\n')
+                n++;
+            portENTER_CRITICAL(&cmdLock);
+            memcpy(cmdBuf, v.data(), n);
+            cmdBuf[n] = '\0';
+            cmdReady = n > 0;
+            portEXIT_CRITICAL(&cmdLock);
+        }
     };
 
     NimBLEHIDDevice *device = nullptr;
@@ -70,6 +97,7 @@ void blehid::begin()
     keysIn = device->inputReport(1);
     device->outputReport(1);                                    // keyboard LEDs (ignored)
     mediaIn = device->inputReport(2);
+    device->outputReport(3)->setCallbacks(new RawOut());          // commands from the app
     device->manufacturer()->setValue("DIY");
     device->pnp(0x02, 0x303A, 0x8201, 0x0200);
     device->hidInfo(0x00, 0x01);
@@ -133,6 +161,18 @@ void blehid::sendConsumer(uint16_t usage)
     uint8_t v[2] = {(uint8_t)(usage & 0xFF), (uint8_t)(usage >> 8)};
     mediaIn->setValue(v, 2);
     mediaIn->notify();
+}
+
+bool blehid::takeCommand(char *out, size_t size)
+{
+    if (!cmdReady || size == 0)
+        return false;
+    portENTER_CRITICAL(&cmdLock);
+    strncpy(out, cmdBuf, size - 1);
+    out[size - 1] = '\0';
+    cmdReady = false;
+    portEXIT_CRITICAL(&cmdLock);
+    return true;
 }
 
 void blehid::forgetBonds()

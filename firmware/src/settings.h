@@ -17,9 +17,11 @@ namespace settings
     extern uint8_t dimIndex;        // index into the dim-after choices
     extern uint8_t homePage;        // page a short press of the knob jumps to
     extern uint8_t bleEnabled;      // Bluetooth radio on (1) or off (0)
+    extern uint8_t autoLockIndex;   // index into the auto-lock choices (0 = never)
 
     constexpr int DIM_CHOICES = 4;
     constexpr int BRIGHT_CHOICES = 4;
+    constexpr int AUTOLOCK_CHOICES = 5;
 
     void begin();                   // load from flash
     void save();
@@ -27,6 +29,7 @@ namespace settings
     uint16_t dimMinutes(int index); // 0 = never
     uint32_t dimAfterMs();
     uint8_t brightnessChoice(int index);
+    uint16_t autoLockMinutes(int index); // 0 = never
 }
 
 namespace wallclock
@@ -57,6 +60,8 @@ enum StrId : uint8_t
     S_NOT_CONNECTED, S_PAGE_FMT,
     S_HOME, S_ON, S_OFF, S_PAIR_TITLE, S_PAIR_HINT,
     S_UPDATING, S_UPDATE_HINT, S_UPDATE_FAILED,
+    S_LOCK_NOW, S_AUTOLOCK, S_LOCKED, S_ENTER_PIN, S_WRONG_PIN, S_WAIT_FMT, S_PC_LOCKED, S_NO_PIN,
+    S_VOLUME_FMT, S_MUTED, S_VOL_UP, S_VOL_DOWN,
     S_COUNT
 };
 

@@ -1,8 +1,8 @@
-# CtrlWright firmware 2.6.0
+# CtrlWright firmware 2.7.0
 
 For the ESP32-S3 Super Mini on the rev 1.1 PCB (or a breadboard wired the same way, see [../docs/BREADBOARD.md](../docs/BREADBOARD.md)).
 
-Status: 2.5.0 runs on the assembled pad, and updating it from the desktop app works. 2.6.0 changes the USB and Bluetooth name and is not yet tried on the pad. Its menu settings (language, brightness, knob mode and the like) start from the defaults once; keys, pictures, profiles and Bluetooth pairings are kept.
+Status: 2.5.0 runs on the assembled pad, and updating it from the desktop app works. 2.6.0 changes the USB and Bluetooth name, and 2.7.0 adds the lock and the volume display; neither has been tried on the pad yet. The first start of 2.6.0 or later resets the menu settings (language, brightness, knob mode and the like) to their defaults once. Keys, pictures, profiles and Bluetooth pairings are kept.
 
 ## Updating (2.5.0 and later): from the desktop app
 
@@ -50,6 +50,8 @@ Turn to move, press to open an item. Each item opens its own list; the current c
 
 | Item | Choices |
 |---|---|
+| Lock now | Locks the pad (only once a PIN is set in the app) |
+| Auto-lock | Never, 1, 5, 15, 30 min without use (needs a PIN) |
 | Profile | One of 4 profiles stored on the pad (each has its own pages, keys and pictures) |
 | Top bar | Clock, Date, Now playing, Profile name, Nothing |
 | Home page | Page 1, 2 or 3 |
@@ -74,6 +76,24 @@ Turn to move, press to open an item. Each item opens its own list; the current c
   (blue shortcut, green media, pink sequence, amber PC action, violet page). A tile lights up while its macro runs.
 - **Text**: Noto Sans Bold with accented letters (Latin-1 and Latin Extended-A). Other scripts show as small boxes.
 
+## Lock
+
+- **PIN lock**: set a PIN of 4 to 8 digits (1 to 9) in CtrlWright Studio under **Pad & app → Lock**. Lock the pad
+  from the menu (**Lock now**), with a key set to **Lock pad**, from the app, or let **Auto-lock** do it.
+- **Unlocking on the pad**: the nine keys type the digits 1 to 9, turning the knob deletes the last digit and pressing it
+  confirms. The app can always unlock the pad.
+- After 5 wrong PINs the pad makes you wait 30 seconds, doubling with every further wrong PIN (up to 16 minutes).
+- A PIN lock stays on through a restart. The PIN is stored as a salted SHA-256 hash.
+- **Locking with the PC**: when the PC is locked (Windows + L), the app tells the pad, which locks too, and unlocks when
+  the PC is unlocked. This works over USB, and over Bluetooth while the app runs. The PIN also unlocks it.
+- While locked, keys and the knob only work the keypad, and the pad refuses new Bluetooth pairings.
+
+## Volume
+
+When a key or the knob changes the volume, the pad shows the PC's volume for a moment ("Volume 46%" or "Muted").
+The desktop app reports the Windows volume on every change, over USB or over Bluetooth. Without the app the pad
+can only show "Volume +" or "Volume -".
+
 ## Bluetooth
 
 - Look for "CtrlWright" in the computer's or phone's Bluetooth settings.
@@ -81,6 +101,9 @@ Turn to move, press to open an item. Each item opens its own list; the current c
   Press the knob to accept, hold it to refuse. No answer within 30 seconds refuses.
 - Bluetooth can be switched off in the menu; the setting is remembered.
 - Output: plugged into a computer, keys go over USB. On a charger or power bank they go over Bluetooth ("Send keys via" overrides this).
+- **Data channel**: besides the keyboard and media reports, the Bluetooth HID descriptor has a vendor-defined output
+  report (usage page `0xFF60`, report 3, 32 bytes). CtrlWright Studio writes `SET_VOLUME:<percent>:<muted>` and
+  `PC_LOCK:<0|1>` to it when there is no cable. Nothing else is accepted there.
 
 ## Configuring keys
 
@@ -88,7 +111,8 @@ Use the desktop app in [../desktop](../desktop/README.md). It reads everything f
 
 Serial protocol (USB CDC, text lines): `PING`, `GET_INFO`, `GET_CONFIG`, `SET_SLOT`, `SET_SLOT_COUNT`, `SET_SEQ` / `SEQ_STEP` / `SEQ_END`,
 `IMG_BEGIN` / `IMG_DATA` / `IMG_END`, `GET_IMG`, `CLR_IMG`, `IMG_TEST`, `SET_PAGE`, `GET_PROFILES`, `SET_PROFILE`, `SET_PROFILE_NAME`,
-`SET_OUTPUT`, `BLE_FORGET`, `SET_TIME`, `SET_MEDIA`. See `src/protocol.cpp`.
+`SET_OUTPUT`, `BLE_FORGET`, `SET_TIME`, `SET_MEDIA`, `LOCK`, `UNLOCK`, `PC_LOCK`, `SET_PIN`, `SET_VOLUME`. The pad sends
+`LOCKED:<1 PC | 2 PIN>` and `UNLOCKED` when its lock changes, and `GET_INFO` reports `LOCK` and `PIN`. See `src/protocol.cpp`.
 
 ## Things to adjust after the first power-up
 
@@ -118,6 +142,8 @@ All in [include/config.h](include/config.h) unless noted:
 | `src/store.*` | profiles: slots, sequences, pictures in LittleFS |
 | `src/settings.*` | on-pad settings, clock, now-playing text, translations |
 | `src/menu.cpp` | settings menu |
+| `src/lock.cpp` | PIN lock, lock with the PC, auto-lock |
+| `src/volume.cpp` | shows the PC's volume when the pad changes it |
 | `src/ui.*` | display (main screen mirrored in `desktop/src/components/PadPreview.tsx`) |
 | `src/protocol.cpp` | serial protocol for the PC app |
 | `src/fwupdate.cpp` | firmware update from the PC app into the spare program slot, rollback |
