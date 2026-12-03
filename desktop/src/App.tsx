@@ -6,10 +6,10 @@ import {
   defaultProfile, emptySlot, exportProfile, importProfile, MAX_PAGES, MAX_SLOTS, sameOnDevice, SLOTS_PER_PAGE,
   type ActionMap, type PadProfile, type PcAction, type Profile, type Slot,
 } from "./lib/model";
-import { readFirmwareFile, type FirmwareFile } from "./lib/firmware";
+import { isNewer, readFirmwareFile, type FirmwareFile } from "./lib/firmware";
 import { DeviceClient, type DeviceInfo, type OutputMode } from "./lib/protocol";
 import { MockTransport, WebSerialTransport, type Transport } from "./lib/transport";
-import type { AppSettings, NativePort } from "./native";
+import type { AppSettings, AppUpdate, LatestFirmware, NativePort } from "./native";
 
 type View = "keys" | "actions" | "device" | "activity";
 interface LogLine { time: string; kind: "tx" | "rx" | "note"; text: string }
@@ -76,6 +76,8 @@ export function App() {
   const [fw, setFw] = useState<FwState>({ phase: "idle" });
   const fwPhase = useRef<FwState["phase"]>("idle");
   const setFwState = (next: FwState) => { fwPhase.current = next.phase; setFw(next); };
+  const [appUpdate, setAppUpdate] = useState<AppUpdate>({ state: "none" });
+  const [fwOffer, setFwOffer] = useState<LatestFirmware | null>(null);
 
   const client = useRef<DeviceClient | null>(null);
   const mock = useRef<MockTransport | null>(null);
@@ -300,9 +302,27 @@ export function App() {
     });
     void native.getSettings().then(setSettings);
     void native.version().then(setVersion);
+    native.onAppUpdate(setAppUpdate);
     window.__padAutoConnect = () => { void connect(); };
     return () => { window.__padAutoConnect = undefined; };
   }, [connect]);
+
+  // on connecting: is there newer firmware for the pad in the latest GitHub release?
+  const padFirmware = conn.state === "on" && conn.info.ota ? conn.info.firmware : null;
+  useEffect(() => {
+    if (!padFirmware || !window.native || settings?.checkUpdates === false) {
+      setFwOffer(null);
+      return;
+    }
+    let stale = false;
+    void window.native.latestFirmware().then((latest) => {
+      if (stale) return;
+      const offer = latest && isNewer(latest.version, padFirmware) ? latest : null;
+      setFwOffer(offer);
+      if (offer) note("note", `Firmware ${offer.version} is available for the pad (it runs ${padFirmware}).`);
+    });
+    return () => { stale = true; };
+  }, [padFirmware, settings?.checkUpdates, note]);
 
   // while connected: keep the pad's clock right and repeat the now-playing text (the pad drops it after 30 s of silence)
   useEffect(() => {
@@ -413,17 +433,18 @@ export function App() {
       fail(err);
     }
   };
-  const installFirmware = async () => {
+  const installFirmware = async (file: FirmwareFile | null = fwFile) => {
     const c = client.current;
-    if (!c || !fwFile || conn.state !== "on") return;
+    if (!c || !file || conn.state !== "on") return;
     try {
       await flush();                                   // the pad must not miss an edit when it restarts
-      setFwState({ phase: "sending", done: 0, total: fwFile.bytes.length });
+      setFwState({ phase: "sending", done: 0, total: file.bytes.length });
       const started = Date.now();
-      await c.updateFirmware(fwFile, (done, total) => setFw({ phase: "sending", done, total }));
-      note("note", `Firmware ${fwFile.name} sent in ${((Date.now() - started) / 1000).toFixed(1)} s. The pad is restarting.`);
+      await c.updateFirmware(file, (done, total) => setFw({ phase: "sending", done, total }));
+      note("note", `Firmware ${file.name} sent in ${((Date.now() - started) / 1000).toFixed(1)} s. The pad is restarting.`);
       setFwState({ phase: "restarting" });
       setFwFile(null);
+      setFwOffer(null);
       if (SIMULATE) setTimeout(() => void connect(), 2500);
       else void window.native?.reconnectSoon(4000);
       setTimeout(() => {
@@ -433,6 +454,21 @@ export function App() {
       }, 20000);
     } catch (err) {
       setFwState({ phase: "idle" });
+      fail(err);
+    }
+  };
+
+  /** Download the firmware from the latest GitHub release, check it, and install it. */
+  const installOfferedFirmware = async () => {
+    const native = window.native;
+    if (!native || !fwOffer) return;
+    try {
+      toast("info", `Downloading firmware ${fwOffer.version}…`);
+      const bytes = await native.downloadFirmware(fwOffer.url);
+      const file = await readFirmwareFile(new File([bytes], `firmware-${fwOffer.version}.bin`));
+      if (file.md5 !== fwOffer.md5) throw new Error("The downloaded firmware does not match its checksum. Nothing was installed; try again later.");
+      await installFirmware(file);
+    } catch (err) {
       fail(err);
     }
   };
@@ -461,6 +497,21 @@ export function App() {
       <header className="titlebar">
         <div className="brand"><Logo />CtrlWright Studio</div>
         <div className="titlebar-right">
+          {appUpdate.state === "ready" && (
+            <button type="button" className="btn update" onClick={() => void window.native?.installAppUpdate()}
+              title="Closes the app, installs the new version and starts it again">
+              <Icon name="check" size={15} />Restart to update to {appUpdate.version}
+            </button>
+          )}
+          {appUpdate.state === "downloading" && <span className="update-note">Downloading app {appUpdate.version}… {appUpdate.percent} %</span>}
+          {appUpdate.state === "available" && (
+            <button type="button" className="btn update" onClick={() => window.open(appUpdate.url)} title="Opens the release page in your browser">
+              App {appUpdate.version} is out: download
+            </button>
+          )}
+          {fwOffer && connected && fw.phase === "idle" && view !== "device" && (
+            <button type="button" className="btn update" onClick={() => setView("device")}>Pad firmware {fwOffer.version} available</button>
+          )}
           <span className={`status ${connected ? "on" : busy ? "connecting" : "off"}`}>
             <i />
             {conn.state === "on" ? <><b>{conn.name}</b><span>firmware {conn.info.firmware}</span></>
@@ -646,8 +697,19 @@ export function App() {
                 </p>
               ) : (
                 <>
+                  {fwOffer && (
+                    <div className="offer">
+                      <div>
+                        <b>Firmware {fwOffer.version} is available</b>
+                        <span>The pad runs {info.firmware}. Published with CtrlWright Studio {fwOffer.release.replace(/^v/, "")} on GitHub.</span>
+                      </div>
+                      <button type="button" className="btn primary" disabled={fw.phase !== "idle"} onClick={() => void installOfferedFirmware()}>
+                        <Icon name="send" size={15} />Download and install
+                      </button>
+                    </div>
+                  )}
                   <p className="help">
-                    Choose a <code>firmware.bin</code> (from <code>firmware/.pio/build/ctrlwright</code>). The pad keeps its keys, pictures and
+                    {fwOffer ? "Or choose" : "Choose"} a <code>firmware.bin</code> yourself (from <code>firmware/.pio/build/ctrlwright</code>). The pad keeps its keys, pictures and
                     settings, installs the new firmware next to the old one and restarts. If anything goes wrong, it keeps or goes back to
                     the firmware it has now.
                   </p>
@@ -701,6 +763,10 @@ export function App() {
                   <label className="check">
                     <input type="checkbox" checked={settings.startWithWindows} onChange={(e) => updateSettings({ startWithWindows: e.target.checked })} />
                     Start with Windows (installed version only)
+                  </label>
+                  <label className="check">
+                    <input type="checkbox" checked={settings.checkUpdates} onChange={(e) => updateSettings({ checkUpdates: e.target.checked })} />
+                    Look for new versions of the app and the pad's firmware on GitHub (the installed version updates itself)
                   </label>
                 </>
               )}

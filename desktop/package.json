@@ -1,7 +1,7 @@
 {
   "name": "ctrlwright-studio",
   "productName": "CtrlWright Studio",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Configuration and companion app for the CtrlWright",
   "author": "DIY",
   "private": true,
@@ -39,7 +39,15 @@
     },
     "portable": {
       "artifactName": "CtrlWrightStudio-Portable-${version}.exe"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Iseroo",
+        "repo": "CtrlWright-Studio",
+        "releaseType": "release"
+      }
+    ]
   },
   "devDependencies": {
     "@types/react": "^19.3.0",
@@ -52,5 +60,12 @@
     "react-dom": "^19.3.1",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Iseroo/CtrlWright-Studio.git"
   }
 }

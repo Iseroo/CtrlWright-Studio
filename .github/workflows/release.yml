@@ -1,0 +1,89 @@
+# Builds the desktop app and the firmware and publishes them as one GitHub release.
+# Start it by pushing a tag that matches desktop/package.json, for example:
+#   git tag v1.6.0 && git push origin v1.6.0
+# The installed app updates itself from the release, and offers the firmware to the pad.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+      - run: pip install platformio
+      - run: pio run
+      - name: Describe the firmware for the app (version, MD5, size)
+        run: |
+          version=$(sed -n 's/^#define FW_VERSION *"\(.*\)"/\1/p' include/config.h)
+          cp .pio/build/ctrlwright/firmware.bin firmware.bin
+          md5=$(md5sum firmware.bin | cut -d' ' -f1)
+          size=$(stat -c %s firmware.bin)
+          printf '{"version":"%s","md5":"%s","size":%s}\n' "$version" "$md5" "$size" > firmware.json
+          cat firmware.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            firmware/firmware.bin
+            firmware/firmware.json
+
+  desktop:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Check that the tag matches the app version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "desktop/package.json says $version but the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder --win --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.blockmap
+            desktop/release/latest.yml
+
+  release:
+    needs: [firmware, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - run: ls -l assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: assets/*
+          generate_release_notes: true

@@ -24,7 +24,7 @@ A DIY macro keyboard with nine mechanical keys, a 1.3" colour screen and a push-
 - **Screen (240 × 240):** the nine keys as tiles with a name or a picture. The top bar shows the clock, the date, what the PC is playing, or the profile name.
 - **Knob:** turning changes the page (or the volume, or the selected key), pressing goes to the home page, and holding opens the settings menu.
 - **USB and Bluetooth LE:** plugged in, keys go over USB; on a charger or power bank, over Bluetooth. Bluetooth pairing is confirmed on the pad.
-- **Firmware updates from the app**, with no buttons to press. If an update fails, the pad goes back to the previous firmware by itself.
+- **Updates from GitHub releases:** the installed app updates itself, and offers new firmware to the pad when it connects (no buttons to press on the pad). If a firmware update fails, the pad goes back to the previous firmware by itself.
 - **Menu languages:** English, Magyar, Deutsch, Español, Français.
 
 ## Parts
@@ -50,6 +50,15 @@ A DIY macro keyboard with nine mechanical keys, a 1.3" colour screen and a push-
 | [case/](case) | 3D-printable case and knob made with build123d (Python CAD); STL and STEP files in `case/out` | [case/README.md](case/README.md) |
 | [docs/](docs) | Breadboard wiring for trying it without the PCB, toolchain notes | [docs/BREADBOARD.md](docs/BREADBOARD.md), [docs/TOOLING.md](docs/TOOLING.md) |
 | [reports/](reports) | How the name was chosen | |
+
+## Download
+
+Get the latest **CtrlWright Studio** from [Releases](https://github.com/Iseroo/CtrlWright-Studio/releases/latest):
+
+- `CtrlWrightStudio-Setup-<version>.exe` installs the app, and the installed app updates itself.
+- `CtrlWrightStudio-Portable-<version>.exe` runs without installing. It only tells you when a new version is out.
+
+Each release also carries `firmware.bin`, which the app offers to the pad.
 
 ## Getting started
 
@@ -118,9 +127,21 @@ All the parts can be wired up on a breadboard before the PCB exists. [docs/BREAD
 - The pad has no battery-backed clock: the app sets the time when it connects.
 - The desktop app is for Windows only.
 
+## Making a release
+
+1. Raise the version in `desktop/package.json` (and `FW_VERSION` in `firmware/include/config.h` if the firmware changed).
+2. Commit, then push a matching tag:
+
+```bash
+git tag v1.6.0
+git push origin v1.6.0
+```
+
+The [Release workflow](.github/workflows/release.yml) builds the installer, the portable exe and the firmware, and publishes them with `latest.yml` and `firmware.json` as one release. Installed apps pick it up on their next check. If the tag and `package.json` disagree, the workflow stops before it builds anything.
+
 ## Status
 
 - **PCB:** rev 1.1 is ordered.
 - **Firmware:** version 2.5.0 runs on the assembled pad, including updates from the app. Version 2.6.0 renames the pad to CtrlWright and has not been tested on the pad yet.
-- **Desktop app:** the current version is 1.5.0.
+- **Desktop app:** the current version is 1.6.0. It updates itself and the pad from GitHub releases.
 - **Case:** the snap-fit case and the knob have been printed and fit.

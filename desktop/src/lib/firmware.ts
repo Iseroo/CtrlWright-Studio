@@ -22,6 +22,14 @@ export async function readFirmwareFile(file: File): Promise<FirmwareFile> {
   return { name: file.name, bytes, md5: md5Hex(bytes) };
 }
 
+/** True when version `a` is newer than `b` ("2.7.0" vs "2.6.0"; anything after "-" or "+" is ignored). */
+export function isNewer(a: string, b: string): boolean {
+  const parse = (v: string) => v.replace(/^v/, "").split(/[-+]/)[0].split(".").map((n) => parseInt(n, 10) || 0);
+  const [x, y] = [parse(a), parse(b)];
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+}
+
 // ---------------------------------------------------------------- MD5 (RFC 1321); Web Crypto has no MD5
 const S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
   4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];

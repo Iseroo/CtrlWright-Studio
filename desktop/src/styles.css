@@ -407,6 +407,16 @@ kbd {
 .log-line.note code { font-family: inherit; }
 .log-line code { overflow-wrap: anywhere; }
 
+/* ---------------------------------------------------------------- updates */
+.btn.update { border-color: var(--accent); background: var(--accent-soft); }
+.update-note { color: var(--muted); font-size: 12.5px; }
+.offer {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px;
+  padding: 12px 14px; border-radius: var(--r-md); border: 1px solid var(--accent); background: var(--accent-soft);
+}
+.offer div { display: flex; flex-direction: column; gap: 2px; }
+.offer span { color: var(--muted); font-size: 12.5px; }
+
 /* ---------------------------------------------------------------- overlays */
 .overlay { position: fixed; inset: 0; background: rgba(5, 6, 10, 0.6); backdrop-filter: blur(6px); display: grid; place-items: center; z-index: 20; }
 .dialog { width: min(440px, 92vw); display: flex; flex-direction: column; gap: 10px; }

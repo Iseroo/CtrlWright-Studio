@@ -6,12 +6,20 @@ Configures the pad and runs "PC actions". Nothing else needs to be installed to 
 
 | File | Use |
 |---|---|
-| `release/CtrlWrightStudio-Portable-1.5.0.exe` | Portable: copy anywhere and double-click. |
-| `release/CtrlWrightStudio-Setup-1.5.0.exe` | Installer: Start-menu entry, uninstaller, optional "start with Windows". |
+| `release/CtrlWrightStudio-Portable-1.6.0.exe` | Portable: copy anywhere and double-click. |
+| `release/CtrlWrightStudio-Setup-1.6.0.exe` | Installer: Start-menu entry, uninstaller, optional "start with Windows", **updates itself**. |
 
 Both are about 110 MB because they carry their own browser engine (Electron). Neither is code-signed, so Windows SmartScreen may ask "More info → Run anyway" the first time.
 
-Status: both files build and the app starts. 1.4.0 updated a real pad's firmware (2.5.0) over USB; 1.5.0 is not yet tried on the pad. It needs firmware 2.3 or later for pictures, profiles and now-playing, and 2.5.0 or later to update the pad's firmware from the app.
+Status: both files build and the app starts. 1.4.0 updated a real pad's firmware (2.5.0) over USB. 1.6.0 adds updates from GitHub releases; its update flow is tested against a simulated pad and a stand-in release, not yet against a real release. It needs firmware 2.3 or later for pictures, profiles and now-playing, and 2.5.0 or later to update the pad's firmware from the app.
+
+## Updates
+
+Releases are published on [GitHub](https://github.com/Iseroo/CtrlWright-Studio/releases) by `.github/workflows/release.yml`.
+
+- **The app**: the installed version looks for a new release 8 seconds after it starts and every 6 hours, downloads it in the background, and shows **Restart to update** in the title bar. If you just quit, it installs on the way out. The portable exe cannot replace itself: it shows a link to the release page instead.
+- **The pad's firmware**: when the pad connects, the app compares its firmware with the one in the latest release. If the release has a newer one, the title bar shows it and **Pad & app → Firmware update** offers **Download and install**. The app only downloads from this repository's releases, and checks the file (ESP32-S3 image, size, MD5 from `firmware.json`) before sending it.
+- Both checks can be switched off under **Pad & app → This app**.
 
 ## Using it
 
@@ -20,7 +28,7 @@ Status: both files build and the app starts. 1.4.0 updated a real pad's firmware
 3. **Undo / Redo** (the arrows, or Ctrl+Z / Ctrl+Y) step back and forth through the changes made since connecting. Undoing also updates the pad.
 4. **Profiles** live on the pad (four of them). Pick one in the bar at the top; the pencil renames it. Switching on the pad's own menu switches the app too.
 5. **PC actions** are kept on this computer: a key sends a name, the app starts a program, opens a file or website, or runs a command.
-6. **Pad & app**: where key presses go, forget Bluetooth pairings, **firmware update** (choose `firmware.bin`, the pad installs it and restarts, the app reconnects), backup to / restore from a file, a picture self-test, tray and autostart options.
+6. **Pad & app**: where key presses go, forget Bluetooth pairings, **firmware update** (the newest release with one click, or choose a `firmware.bin`; the pad installs it and restarts, the app reconnects), backup to / restore from a file, a picture self-test, tray and autostart options.
 7. While connected, the app keeps the pad's clock right and tells it what Windows is playing (shown when the pad's top bar is set to "Now playing").
 
 

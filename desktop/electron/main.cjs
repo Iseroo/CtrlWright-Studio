@@ -1,4 +1,4 @@
-// Electron main process: window, tray, serial-port selection, and running PC actions.
+// Electron main process: window, tray, serial-port selection, running PC actions, and updates from GitHub releases.
 const { app, BrowserWindow, Menu, Tray, ipcMain, dialog, shell, nativeImage, nativeTheme } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -12,7 +12,7 @@ let win = null;
 let tray = null;
 let quitting = false;
 let preferredPortId = null;
-let settings = { closeToTray: false, startWithWindows: false };
+let settings = { closeToTray: false, startWithWindows: false, checkUpdates: true };
 
 function loadSettings() {
   try {
@@ -190,6 +190,78 @@ function stopMediaWatch() {
   }
 }
 
+// ------------------------------------------------------------------ updates from GitHub releases
+// .github/workflows/release.yml publishes the installer, latest.yml (for electron-updater), firmware.bin and
+// firmware.json ({version, md5, size}) in one release per version.
+const REPO = "Iseroo/CtrlWright-Studio";
+const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
+const DOWNLOAD_PREFIX = `https://github.com/${REPO}/releases/download/`;
+const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+const isPortable = () => !!process.env.PORTABLE_EXECUTABLE_DIR;
+
+/** { state: "none" | "downloading" | "ready" | "available", version?, percent?, url? } — "available" = portable copy, download by hand */
+let appUpdate = { state: "none" };
+let updater = null;
+
+function setAppUpdate(next) {
+  appUpdate = next;
+  if (win && !win.isDestroyed()) win.webContents.send("app-update", appUpdate);
+}
+
+function newer(a, b) {
+  const parse = (v) => String(v).replace(/^v/, "").split(/[-+]/)[0].split(".").map((n) => parseInt(n, 10) || 0);
+  const [x, y] = [parse(a), parse(b)];
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+
+async function latestRelease() {
+  const r = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json", "User-Agent": "CtrlWright-Studio" } });
+  if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+  return r.json();
+}
+
+async function checkAppUpdate() {
+  if (!app.isPackaged || !settings.checkUpdates || appUpdate.state === "ready") return;
+  try {
+    if (isPortable()) {                       // electron-updater cannot replace a portable exe: just tell the user
+      const rel = await latestRelease();
+      if (newer(rel.tag_name, app.getVersion())) setAppUpdate({ state: "available", version: rel.tag_name.replace(/^v/, ""), url: rel.html_url });
+      return;
+    }
+    if (!updater) {
+      updater = require("electron-updater").autoUpdater;
+      updater.autoDownload = true;
+      updater.autoInstallOnAppQuit = true;
+      updater.on("update-available", (i) => setAppUpdate({ state: "downloading", version: i.version, percent: 0 }));
+      updater.on("download-progress", (p) => setAppUpdate({ ...appUpdate, state: "downloading", percent: Math.round(p.percent) }));
+      updater.on("update-downloaded", (i) => setAppUpdate({ state: "ready", version: i.version }));
+      updater.on("error", () => { if (appUpdate.state === "downloading") setAppUpdate({ state: "none" }); });
+    }
+    await updater.checkForUpdates();
+  } catch { /* offline, no release yet, or GitHub unreachable: try again later */ }
+}
+
+let firmwareCache = { at: 0, value: null };
+/** The firmware in the latest release, or null: { version, md5, size, url, release } */
+async function latestFirmware() {
+  if (Date.now() - firmwareCache.at < 10 * 60 * 1000) return firmwareCache.value;
+  let value = null;
+  try {
+    const rel = await latestRelease();
+    const asset = (name) => (rel.assets || []).find((a) => a.name === name);
+    const bin = asset("firmware.bin"), meta = asset("firmware.json");
+    if (bin && meta) {
+      const r = await fetch(meta.browser_download_url, { headers: { "User-Agent": "CtrlWright-Studio" } });
+      const m = r.ok ? await r.json() : null;
+      if (m && typeof m.version === "string" && /^[0-9a-f]{32}$/.test(m.md5))
+        value = { version: m.version, md5: m.md5, size: Number(m.size) || bin.size, url: bin.browser_download_url, release: rel.tag_name };
+    }
+  } catch { /* offline or no release: no offer */ }
+  firmwareCache = { at: Date.now(), value };
+  return value;
+}
+
 // ------------------------------------------------------------------ IPC
 ipcMain.handle("get-media", () => lastMedia);
 ipcMain.handle("set-preferred-port", (_e, portId) => {
@@ -202,11 +274,26 @@ ipcMain.handle("pick-file", async () => {
 });
 ipcMain.handle("get-settings", () => settings);
 ipcMain.handle("set-settings", (_e, patch) => {
-  settings = { ...settings, closeToTray: !!patch.closeToTray, startWithWindows: !!patch.startWithWindows };
+  const wasChecking = settings.checkUpdates;
+  settings = { ...settings, closeToTray: !!patch.closeToTray, startWithWindows: !!patch.startWithWindows, checkUpdates: patch.checkUpdates !== false };
   saveSettings();
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: settings.startWithWindows, args: ["--hidden"] });
   if (settings.closeToTray) ensureTray();
+  if (settings.checkUpdates && !wasChecking) void checkAppUpdate();
   return settings;
+});
+ipcMain.handle("get-app-update", () => appUpdate);
+ipcMain.handle("install-app-update", () => {
+  if (appUpdate.state !== "ready" || !updater) return;
+  quitting = true;
+  updater.quitAndInstall(false, true);       // run the installer with its progress window, then start the app again
+});
+ipcMain.handle("latest-firmware", () => (settings.checkUpdates ? latestFirmware() : null));
+ipcMain.handle("download-firmware", async (_e, url) => {
+  if (typeof url !== "string" || !url.startsWith(DOWNLOAD_PREFIX)) throw new Error("Firmware can only come from this app's GitHub releases.");
+  const r = await fetch(url, { headers: { "User-Agent": "CtrlWright-Studio" } });
+  if (!r.ok) throw new Error(`Download failed (GitHub answered ${r.status}).`);
+  return new Uint8Array(await r.arrayBuffer());
 });
 ipcMain.handle("app-version", () => app.getVersion());
 // after a firmware update the pad restarts: connect again once it is back (run as a user gesture, like at start-up)
@@ -228,6 +315,8 @@ if (!app.requestSingleInstanceLock()) {
     if (app.isPackaged && settings.startWithWindows) app.setLoginItemSettings({ openAtLogin: true, args: ["--hidden"] });
     createWindow();
     startMediaWatch();
+    setTimeout(() => void checkAppUpdate(), 8000);
+    setInterval(() => void checkAppUpdate(), CHECK_EVERY_MS);
     if (settings.closeToTray) ensureTray();
     if (process.argv.includes("--hidden") && settings.closeToTray) win.once("ready-to-show", () => win.hide());
     // the page may connect on its own once it has loaded (counts as a user gesture)

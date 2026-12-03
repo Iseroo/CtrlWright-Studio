@@ -15,4 +15,11 @@ contextBridge.exposeInMainWorld("native", {
   setSettings: (patch) => ipcRenderer.invoke("set-settings", patch),
   version: () => ipcRenderer.invoke("app-version"),
   reconnectSoon: (delayMs) => ipcRenderer.invoke("reconnect-soon", delayMs),
+  onAppUpdate: (cb) => {
+    ipcRenderer.on("app-update", (_e, u) => cb(u));
+    ipcRenderer.invoke("get-app-update").then(cb);
+  },
+  installAppUpdate: () => ipcRenderer.invoke("install-app-update"),
+  latestFirmware: () => ipcRenderer.invoke("latest-firmware"),
+  downloadFirmware: (url) => ipcRenderer.invoke("download-firmware", url),
 });

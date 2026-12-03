@@ -6,8 +6,9 @@ Status: 2.5.0 runs on the assembled pad, and updating it from the desktop app wo
 
 ## Updating (2.5.0 and later): from the desktop app
 
-No buttons needed. Build with `pio run`, then in CtrlWright Studio open **Pad & app → Firmware update**, choose
-`.pio/build/ctrlwright/firmware.bin` and press **Install on the pad**. It takes about 10 seconds.
+No buttons needed. When a GitHub release has newer firmware, CtrlWright Studio offers it on connecting: open
+**Pad & app → Firmware update** and press **Download and install**. For your own build, run `pio run`, choose
+`.pio/build/ctrlwright/firmware.bin` there and press **Install on the pad**. It takes about 10 seconds.
 
 - The pad has two program slots. The new firmware goes into the one that is not running and is checked (size, MD5,
   image header) before the pad switches to it, so an interrupted update leaves the old firmware running.
