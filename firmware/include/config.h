@@ -2,7 +2,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION   "2.7.0"
+#define FW_VERSION   "2.7.1"
 #define DEVICE_NAME  "CtrlWright"
 
 namespace pins

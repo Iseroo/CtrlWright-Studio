@@ -132,19 +132,29 @@ All the parts can be wired up on a breadboard before the PCB exists. [docs/BREAD
 
 ## Making a release
 
-1. Raise the version in `desktop/package.json` (and `FW_VERSION` in `firmware/include/config.h` if the firmware changed).
-2. Commit, then push a matching tag:
+There are two kinds of release. Each workflow stops before it builds anything if the tag and the version in the code disagree.
+
+**App (with firmware):** raise the version in `desktop/package.json` (and `FW_VERSION` in `firmware/include/config.h` if the firmware changed), commit, then push a matching tag:
 
 ```bash
-git tag v1.7.0
-git push origin v1.7.0
+git tag v1.7.1
+git push origin v1.7.1
 ```
 
-The [Release workflow](.github/workflows/release.yml) builds the installer, the portable exe and the firmware, and publishes them with `latest.yml` and `firmware.json` as one release. Installed apps pick it up on their next check. If the tag and `package.json` disagree, the workflow stops before it builds anything.
+The [Release workflow](.github/workflows/release.yml) builds the installer, the portable exe and the firmware, and publishes them with `latest.yml` and `firmware.json` as one release. Installed apps update themselves from it.
+
+**Firmware only:** raise `FW_VERSION` in `firmware/include/config.h`, commit, then push a tag that starts with `fw-v`:
+
+```bash
+git tag fw-v2.7.2
+git push origin fw-v2.7.2
+```
+
+The [Firmware release workflow](.github/workflows/firmware-release.yml) builds only `firmware.bin` and `firmware.json`, and publishes them as a release that is not marked "latest", so app updates are not affected. CtrlWright Studio 1.7.1 and later offer the newest firmware from any recent release.
 
 ## Status
 
 - **PCB:** rev 1.1 is ordered.
 - **Firmware:** version 2.5.0 runs on the assembled pad, including updates from the app. Version 2.6.0 renames the pad to CtrlWright, and 2.7.0 adds the lock and the volume display. Neither has been tested on the pad yet.
-- **Desktop app:** the current version is 1.7.0. It updates itself and the pad from GitHub releases.
+- **Desktop app:** the current version is 1.7.1. It updates itself and the pad from GitHub releases.
 - **Case:** the snap-fit case and the knob have been printed and fit.

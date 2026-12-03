@@ -845,7 +845,10 @@ export function App() {
                     <div className="offer">
                       <div>
                         <b>Firmware {fwOffer.version} is available</b>
-                        <span>The pad runs {info.firmware}. Published with CtrlWright Studio {fwOffer.release.replace(/^v/, "")} on GitHub.</span>
+                        <span>
+                          The pad runs {info.firmware}.{" "}
+                          {fwOffer.release.startsWith("fw-") ? "Published on GitHub as a firmware release." : `Published with CtrlWright Studio ${fwOffer.release.replace(/^v/, "")} on GitHub.`}
+                        </span>
                       </div>
                       <button type="button" className="btn primary" disabled={fw.phase !== "idle"} onClick={() => void installOfferedFirmware()}>
                         <Icon name="send" size={15} />Download and install

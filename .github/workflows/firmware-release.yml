@@ -1,0 +1,55 @@
+# Builds only the firmware and publishes it as its own GitHub release, without building the app.
+# Start it by pushing a tag that matches FW_VERSION in firmware/include/config.h, for example:
+#   git tag fw-v2.7.1 && git push origin fw-v2.7.1
+# The release is not marked "latest", so the app's own updates keep coming from the app releases (v* tags).
+# CtrlWright Studio 1.7.1 and later look through the recent releases for the newest firmware and offer it to the pad.
+name: Firmware release
+
+on:
+  push:
+    tags: ["fw-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches FW_VERSION
+        run: |
+          version=$(sed -n 's/^#define FW_VERSION *"\(.*\)"/\1/p' include/config.h)
+          if [ "fw-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "include/config.h says $version but the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+      - run: pip install platformio
+      - run: pio run
+      - name: Describe the firmware for the app (version, MD5, size)
+        run: |
+          version=$(sed -n 's/^#define FW_VERSION *"\(.*\)"/\1/p' include/config.h)
+          cp .pio/build/ctrlwright/firmware.bin firmware.bin
+          md5=$(md5sum firmware.bin | cut -d' ' -f1)
+          size=$(stat -c %s firmware.bin)
+          printf '{"version":"%s","md5":"%s","size":%s}\n' "$version" "$md5" "$size" > firmware.json
+          cat firmware.json
+          echo "FW_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Firmware ${{ env.FW_VERSION }}
+          files: |
+            firmware/firmware.bin
+            firmware/firmware.json
+          make_latest: "false"
+          generate_release_notes: true

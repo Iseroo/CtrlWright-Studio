@@ -6,8 +6,8 @@ Configures the pad and runs "PC actions". Nothing else needs to be installed to 
 
 | File | Use |
 |---|---|
-| `release/CtrlWrightStudio-Portable-1.7.0.exe` | Portable: copy anywhere and double-click. |
-| `release/CtrlWrightStudio-Setup-1.7.0.exe` | Installer: Start-menu entry, uninstaller, optional "start with Windows", **updates itself**. |
+| `release/CtrlWrightStudio-Portable-1.7.1.exe` | Portable: copy anywhere and double-click. |
+| `release/CtrlWrightStudio-Setup-1.7.1.exe` | Installer: Start-menu entry, uninstaller, optional "start with Windows", **updates itself**. |
 
 Both are about 110 MB because they carry their own browser engine (Electron). Neither is code-signed, so Windows SmartScreen may ask "More info → Run anyway" the first time.
 
@@ -15,10 +15,10 @@ Status: both files build and the app starts. 1.4.0 updated a real pad's firmware
 
 ## Updates
 
-Releases are published on [GitHub](https://github.com/Iseroo/CtrlWright-Studio/releases) by `.github/workflows/release.yml`.
+Releases are published on [GitHub](https://github.com/Iseroo/CtrlWright-Studio/releases): app releases (tags `v*`, with firmware) by `.github/workflows/release.yml`, and firmware-only releases (tags `fw-v*`) by `.github/workflows/firmware-release.yml`.
 
 - **The app**: the installed version looks for a new release 8 seconds after it starts and every 6 hours, downloads it in the background, and shows **Restart to update** in the title bar. If you just quit, it installs on the way out. The portable exe cannot replace itself: it shows a link to the release page instead.
-- **The pad's firmware**: when the pad connects, the app compares its firmware with the one in the latest release. If the release has a newer one, the title bar shows it and **Pad & app → Firmware update** offers **Download and install**. The app only downloads from this repository's releases, and checks the file (ESP32-S3 image, size, MD5 from `firmware.json`) before sending it.
+- **The pad's firmware**: when the pad connects, the app compares its firmware with the newest firmware in the recent releases (app or firmware-only). If that one is newer, the title bar shows it and **Pad & app → Firmware update** offers **Download and install**. The app only downloads from this repository's releases, and checks the file (ESP32-S3 image, size, MD5 from `firmware.json`) before sending it.
 - Both checks can be switched off under **Pad & app → This app**.
 
 ## Using it

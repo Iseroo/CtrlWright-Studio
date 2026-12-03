@@ -11,6 +11,7 @@ namespace
 {
     TFT_eSPI tft;
     TFT_eSprite titleSpr(&tft);                 // the info text is drawn off-screen so it can scroll without flicker
+    TFT_eSprite scrollSpr(&tft);                // shared canvas for any other text that scrolls (see drawText)
 
     // ---- layout (pixels). Mirrored in the desktop app's preview.
     const int BAR_H = 30;
@@ -20,6 +21,13 @@ namespace
     const int CARD_R = 9;
     const int TITLE_X0 = 72, TITLE_W = 96, TITLE_H = 26;
     const int SCROLL_GAP = 36;                  // blank space between the end and the start of scrolling text
+    const uint32_t SCROLL_REST_MS = 1500;       // text rests at its start before it moves (and between rounds)
+    const uint32_t SCROLL_STEP_MS = 35;         // one pixel per step
+    const uint32_t SCROLL_ACTIVE_MS = 8000;     // text keeps scrolling this long after it appeared or after any input;
+                                                // then it finishes its round and stays at its start
+    const int SCROLL_MAX_W = 232, SCROLL_MAX_H = 16;
+    const int TEXT_H = 16;                      // the box one line of UiFont15 needs
+    const int MAX_SCROLLERS = 24;
     const int MENU_ROWS = 7, MENU_ROW_H = 29;
     const int BL_CHANNEL = 0;
 
@@ -57,6 +65,8 @@ namespace
     int titleWidth = 0;
     int titleOffset = 0;
     uint32_t titleNextScroll = 0;
+    bool titleMoving = false;
+    uint32_t titleSince = 0;
 
     const char *menuTitle = nullptr;
     int menuCount = -1, menuTop = 0;
@@ -93,6 +103,147 @@ namespace
         out[0] = '\0';
     }
 
+    // Overflowing text moves while the pad is in use: for a while after it appeared or after the last input.
+    bool scrollWanted(uint32_t since, uint32_t now)
+    {
+        return now - since < SCROLL_ACTIVE_MS || now - lastActivity < SCROLL_ACTIVE_MS;
+    }
+
+    // ---- text that does not fit its box: shortened with a "." at rest, scrolling round while the pad is in use
+    struct Scroller
+    {
+        int id = -1;                            // -1 = free slot
+        int16_t x, top, w, h, cy;               // box on screen, and the text's middle line (as given to drawString)
+        uint8_t datum;                          // ML_DATUM, MC_DATUM or MR_DATUM at rest
+        uint16_t fg, bg;
+        char text[48];
+        int16_t width;                          // full text width in pixels
+        int16_t offset;
+        bool moving;
+        uint32_t since;
+        uint32_t next;                          // 0 = not scheduled
+    };
+    Scroller scrollers[MAX_SCROLLERS];
+
+    // IDs: 0..8 tiles, 10.. menu rows (two per row), 40.. lock screen and modal.
+    const int ID_TILE = 0, ID_MENU = 10, ID_LOCK = 40, ID_MODAL = 41;
+
+    void dropScrollers(int from, int to)
+    {
+        for (Scroller &s : scrollers)
+            if (s.id >= from && s.id <= to)
+                s.id = -1;
+    }
+
+    void renderScroller(const Scroller &s)
+    {
+        scrollSpr.fillSprite(s.bg);
+        scrollSpr.setTextColor(s.fg, s.bg);
+        int y = s.cy - s.top;
+        if (s.moving)
+        {
+            scrollSpr.setTextDatum(ML_DATUM);
+            scrollSpr.drawString(s.text, -s.offset, y);
+            scrollSpr.drawString(s.text, -s.offset + s.width + SCROLL_GAP, y);
+        }
+        else
+        {
+            char buf[sizeof(s.text) + 2];
+            fitText(s.text, buf, sizeof(buf), s.w);
+            int x = s.datum == MC_DATUM ? s.w / 2 : (s.datum == MR_DATUM ? s.w : 0);
+            scrollSpr.setTextDatum(s.datum);
+            scrollSpr.drawString(buf, x, y);
+        }
+        scrollSpr.pushSprite(s.x, s.top, 0, 0, s.w, s.h);
+    }
+
+    // Draw one line of text in a box `w` wide (left edge x). `ax`, `cy` and `datum` place it as tft.drawString would.
+    // Text that does not fit is shortened, and scrolls (see tickScrollers). `id` names the place on screen.
+    void drawText(int id, const char *text, int x, int w, int ax, int cy, uint8_t datum, uint16_t fg, uint16_t bg,
+                  int h = TEXT_H)
+    {
+        dropScrollers(id, id);
+        if (w <= 0)
+            return;
+        if (tft.textWidth(text) <= w || w > SCROLL_MAX_W)
+        {
+            tft.setTextDatum(datum);
+            tft.setTextColor(fg, bg);
+            tft.drawString(text, ax, cy);
+            return;
+        }
+        for (Scroller &s : scrollers)
+        {
+            if (s.id != -1)
+                continue;
+            s.id = id;
+            s.x = x;
+            s.w = w;
+            s.h = min(h, SCROLL_MAX_H);
+            s.cy = cy;
+            s.top = cy - s.h / 2;
+            s.datum = datum;
+            s.fg = fg;
+            s.bg = bg;
+            strncpy(s.text, text, sizeof(s.text) - 1);
+            s.text[sizeof(s.text) - 1] = '\0';
+            s.width = tft.textWidth(s.text);
+            s.offset = 0;
+            s.moving = false;
+            s.since = millis();
+            s.next = s.since + SCROLL_REST_MS;
+            renderScroller(s);
+            return;
+        }
+        // no free slot: just shortened
+        char buf[sizeof(Scroller::text) + 2];
+        fitText(text, buf, sizeof(buf), w);
+        tft.setTextDatum(datum);
+        tft.setTextColor(fg, bg);
+        tft.drawString(buf, ax, cy);
+    }
+
+    void tickScrollers(uint32_t now)
+    {
+        for (Scroller &s : scrollers)
+        {
+            if (s.id == -1)
+                continue;
+            bool wanted = scrollWanted(s.since, now);
+            if (!s.moving)
+            {
+                if (!wanted)
+                    s.next = 0;
+                else if (!s.next)
+                    s.next = now + SCROLL_REST_MS;          // input after a quiet spell: rest, then move
+                else if ((int32_t)(now - s.next) >= 0)
+                {
+                    s.moving = true;
+                    s.offset = 0;
+                    s.next = now;
+                }
+                if (!s.moving)
+                    continue;
+            }
+            if ((int32_t)(now - s.next) < 0)
+                continue;
+            s.offset++;
+            s.next = now + SCROLL_STEP_MS;
+            if (s.offset >= s.width + SCROLL_GAP)
+            {
+                s.offset = 0;
+                if (wanted)
+                    s.next = now + SCROLL_REST_MS;          // another round after a short rest at the start
+                else
+                {
+                    s.moving = false;                       // the pad is idle: stay at the start
+                    s.next = 0;
+                }
+            }
+            renderScroller(s);
+        }
+    }
+
     uint16_t kindColor(const MacroSlot &s)
     {
         if (s.type == MACRO_SEQ)
@@ -115,6 +266,13 @@ namespace
             titleSpr.setTextDatum(MC_DATUM);
             titleSpr.drawString(titleText, TITLE_W / 2, TITLE_H / 2 + 1);
         }
+        else if (!titleMoving)
+        {
+            char buf[sizeof(titleText) + 2];
+            fitText(titleText, buf, sizeof(buf), TITLE_W);
+            titleSpr.setTextDatum(ML_DATUM);
+            titleSpr.drawString(buf, 0, TITLE_H / 2 + 1);
+        }
         else
         {
             titleSpr.setTextDatum(ML_DATUM);
@@ -131,7 +289,9 @@ namespace
         titleColor = color;
         titleWidth = titleSpr.textWidth(titleText);
         titleOffset = 0;
-        titleNextScroll = millis() + 1500;            // long text rests a moment before it starts moving
+        titleMoving = false;
+        titleSince = millis();
+        titleNextScroll = titleSince + SCROLL_REST_MS;  // long text rests a moment before it starts moving
         renderTitle();
     }
 
@@ -284,9 +444,17 @@ void ui::begin()
     tft.setRotation(DISPLAY_ROTATION);
     tft.fillScreen(C_BG);
     tft.loadFont(UiFont15);                // anti-aliased font with accented letters, stays loaded
+    tft.setTextWrap(false, false);
+    // Without this, a glyph that crosses a sprite's right edge starts a new line, and the top of that line showed
+    // under the top bar while the title scrolled.
     titleSpr.setColorDepth(16);
     titleSpr.createSprite(TITLE_W, TITLE_H);
     titleSpr.loadFont(UiFont15);
+    titleSpr.setTextWrap(false, false);
+    scrollSpr.setColorDepth(16);
+    scrollSpr.createSprite(SCROLL_MAX_W, SCROLL_MAX_H);
+    scrollSpr.loadFont(UiFont15);
+    scrollSpr.setTextWrap(false, false);
     backlight(settings::brightness);
     lastActivity = millis();
 }
@@ -302,6 +470,7 @@ void ui::drawAll()
     overlay = false;
     menuTitle = nullptr;
     menuCount = -1;
+    dropScrollers(0, 1000);
     tft.fillRect(0, BAR_H, 240, GRID_Y - BAR_H, C_BG);
     drawBar();
     if (msgShown)
@@ -316,6 +485,7 @@ void ui::drawGrid()
     if (overlay)
         return;
     tft.fillRect(0, GRID_Y, 240, 240 - GRID_Y, C_BG);
+    dropScrollers(ID_TILE, ID_TILE + 8);
     int count = app::slotCount();
     for (int i = 0; i < count; i++)
         drawCell(i);
@@ -338,9 +508,8 @@ void ui::drawCell(int localIdx, bool pressed)
     tft.fillSmoothRoundRect(x, y, CARD_W, CARD_H, CARD_R, ring, C_BG);
     tft.fillSmoothRoundRect(x + t, y + t, CARD_W - 2 * t, CARD_H - 2 * t, CARD_R - t, fill, ring);
 
-    char label[MAX_LABEL_LEN + 2];
-    tft.setTextDatum(MC_DATUM);
-    tft.setTextColor(pressed || sel ? TFT_WHITE : C_TEXT, fill);
+    uint16_t fg = pressed || sel ? TFT_WHITE : C_TEXT;
+    const int textX = x + 5, textW = CARD_W - 10;
 
     bool hasLabel = s.label[0] != '\0';
     int imgY = hasLabel ? y + 1 : y + (CARD_H - IMG_H) / 2;
@@ -349,9 +518,11 @@ void ui::drawCell(int localIdx, bool pressed)
         if (hasLabel)
         {
             maskTopCorners(x, y, CARD_W, CARD_R);
-            fitText(s.label, label, sizeof(label), CARD_W - 10);
-            tft.drawString(label, x + CARD_W / 2, y + 57);
+            // a 15 px box (rows y+49..y+63): the moving text never covers the ring at the bottom of the tile
+            drawText(ID_TILE + localIdx, s.label, textX, textW, x + CARD_W / 2, y + 56, MC_DATUM, fg, fill, 15);
         }
+        else
+            dropScrollers(ID_TILE + localIdx, ID_TILE + localIdx);
         // put the ring back over the picture's edges
         tft.drawSmoothRoundRect(x, y, CARD_R, CARD_R - t, CARD_W, CARD_H, ring, C_BG);
         return;
@@ -359,8 +530,7 @@ void ui::drawCell(int localIdx, bool pressed)
 
     // no picture: a small dot in the colour of the key's type, and the name
     tft.fillSmoothCircle(x + 12, y + 13, 3, pressed ? TFT_WHITE : kindColor(s), fill);
-    fitText(hasLabel ? s.label : "-", label, sizeof(label), CARD_W - 10);
-    tft.drawString(label, x + CARD_W / 2, y + CARD_H / 2 + 4);
+    drawText(ID_TILE + localIdx, hasLabel ? s.label : "-", textX, textW, x + CARD_W / 2, y + CARD_H / 2 + 4, MC_DATUM, fg, fill);
 }
 
 void ui::selectionChanged(int oldIdx, int newIdx)
@@ -408,18 +578,38 @@ void ui::tick()
                 refreshIdleTitle(false);
         }
     }
-    // text wider than its space scrolls round and round
-    if (!overlay && titleWidth > TITLE_W && (int32_t)(now - titleNextScroll) >= 0)
+    // text wider than its space scrolls round while the pad is in use, and stops at its start when it is not
+    if (!overlay && titleWidth > TITLE_W)
     {
-        titleOffset++;
-        titleNextScroll = now + 35;
-        if (titleOffset >= titleWidth + SCROLL_GAP)
+        bool wanted = scrollWanted(titleSince, now);
+        if (!titleMoving)
         {
-            titleOffset = 0;
-            titleNextScroll = now + 1500;
+            if (!wanted)
+                titleNextScroll = 0;
+            else if (!titleNextScroll)
+                titleNextScroll = now + SCROLL_REST_MS;
+            else if ((int32_t)(now - titleNextScroll) >= 0)
+                titleMoving = true;
         }
-        renderTitle();
+        if (titleMoving && (int32_t)(now - titleNextScroll) >= 0)
+        {
+            titleOffset++;
+            titleNextScroll = now + SCROLL_STEP_MS;
+            if (titleOffset >= titleWidth + SCROLL_GAP)
+            {
+                titleOffset = 0;
+                if (wanted)
+                    titleNextScroll = now + SCROLL_REST_MS;
+                else
+                {
+                    titleMoving = false;
+                    titleNextScroll = 0;
+                }
+            }
+            renderTitle();
+        }
     }
+    tickScrollers(now);
     uint32_t dimAfter = settings::dimAfterMs();
     if (!dimmed && dimAfter && now - lastActivity >= dimAfter)
     {
@@ -443,8 +633,10 @@ void ui::menuList(const char *title, const MenuRow *rows, int count, int selecte
     top = constrain(top, 0, max(0, count - MENU_ROWS));
     bool scrolled = top != menuTop;
 
+    dropScrollers(ID_MENU, ID_MENU + 2 * MENU_ROWS);
     if (fresh)
     {
+        dropScrollers(0, 1000);
         tft.fillScreen(C_BG);
         tft.setTextDatum(MC_DATUM);
         tft.setTextColor(C_TEXT, C_BG);
@@ -482,20 +674,16 @@ void ui::menuList(const char *title, const MenuRow *rows, int count, int selecte
             tft.drawWideLine(right - 7, y + 17, right, y + 8, 2, C_GREEN, fill);
             right -= 18;
         }
-        char buf[40];
+        int row = i - top, cy = y + h / 2 + 1;
         int valueW = 0;
         if (r.value && r.value[0])
         {
-            fitText(r.value, buf, sizeof(buf), 104);
-            valueW = tft.textWidth(buf);
-            tft.setTextDatum(MR_DATUM);
-            tft.setTextColor(sel && editing ? C_AMBER : (sel ? C_ACCENT : C_MUTED), fill);
-            tft.drawString(buf, right, y + h / 2 + 1);
+            valueW = min<int>(tft.textWidth(r.value), 104);
+            drawText(ID_MENU + 2 * row + 1, r.value, right - valueW, valueW, right, cy, MR_DATUM,
+                     sel && editing ? C_AMBER : (sel ? C_ACCENT : C_MUTED), fill);
         }
-        fitText(r.label, buf, sizeof(buf), right - (x + 11) - valueW - 8);
-        tft.setTextDatum(ML_DATUM);
-        tft.setTextColor(sel ? TFT_WHITE : C_TEXT, fill);
-        tft.drawString(buf, x + 11, y + h / 2 + 1);
+        int labelW = right - (x + 11) - valueW - 8;
+        drawText(ID_MENU + 2 * row, r.label, x + 11, labelW, x + 11, cy, ML_DATUM, sel ? TFT_WHITE : C_TEXT, fill);
     }
 
     if (count > MENU_ROWS)                                    // scroll position marker on the right edge
@@ -514,17 +702,14 @@ void ui::modal(const char *title, const char *big, const char *hint)
     msgShown = false;
     menuTitle = nullptr;
     menuCount = -1;
+    dropScrollers(0, 1000);
     tft.fillScreen(C_BG);
     tft.fillSmoothRoundRect(12, 40, 216, 160, 14, C_ACCENT, C_BG);
     tft.fillSmoothRoundRect(14, 42, 212, 156, 12, C_TILE, C_ACCENT);
-    tft.setTextDatum(MC_DATUM);
-    tft.setTextColor(C_TEXT, C_TILE);
-    tft.drawString(title, 120, 70);
+    drawText(ID_MODAL, title, 22, 196, 120, 70, MC_DATUM, C_TEXT, C_TILE);
     tft.fillSmoothRoundRect(40, 96, 160, 40, 10, C_TILE_SEL, C_TILE);
-    tft.setTextColor(TFT_WHITE, C_TILE_SEL);
-    tft.drawString(big, 120, 117);
-    tft.setTextColor(C_MUTED, C_TILE);
-    tft.drawString(hint, 120, 168);
+    drawText(ID_MODAL + 1, big, 48, 144, 120, 117, MC_DATUM, TFT_WHITE, C_TILE_SEL);
+    drawText(ID_MODAL + 2, hint, 22, 196, 120, 168, MC_DATUM, C_MUTED, C_TILE);
 }
 
 // ---------------------------------------------------------------- lock screen
@@ -534,6 +719,7 @@ void ui::lockScreen(const char *title, int entered, const char *status, bool sta
     msgShown = false;
     menuTitle = nullptr;
     menuCount = -1;
+    dropScrollers(0, 1000);
     tft.fillScreen(C_BG);
 
     // padlock: rounded body with a shackle over it
@@ -559,10 +745,7 @@ void ui::lockScreen(const char *title, int entered, const char *status, bool sta
 
     if (status && status[0])
     {
-        char buf[48];
-        fitText(status, buf, sizeof(buf), 228);
-        tft.setTextColor(statusBad ? C_RED : C_MUTED, C_BG);
-        tft.drawString(buf, 120, 104);
+        drawText(ID_LOCK, status, 6, 228, 120, 104, MC_DATUM, statusBad ? C_RED : C_MUTED, C_BG);
     }
 
     if (showKeys)

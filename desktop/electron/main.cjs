@@ -244,9 +244,11 @@ function setPcLocked(locked) {
 
 // ------------------------------------------------------------------ updates from GitHub releases
 // .github/workflows/release.yml publishes the installer, latest.yml (for electron-updater), firmware.bin and
-// firmware.json ({version, md5, size}) in one release per version.
+// firmware.json ({version, md5, size}) in one release per app version (tag v*, marked "latest").
+// .github/workflows/firmware-release.yml publishes firmware alone (tag fw-v*, not marked "latest").
 const REPO = "Iseroo/CtrlWright-Studio";
 const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
+const RELEASE_LIST_API = `https://api.github.com/repos/${REPO}/releases?per_page=30`;
 const DOWNLOAD_PREFIX = `https://github.com/${REPO}/releases/download/`;
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 const isPortable = () => !!process.env.PORTABLE_EXECUTABLE_DIR;
@@ -295,13 +297,18 @@ async function checkAppUpdate() {
 }
 
 let firmwareCache = { at: 0, value: null };
-/** The firmware in the latest release, or null: { version, md5, size, url, release } */
+/** The newest firmware in any recent release (app or firmware-only), or null: { version, md5, size, url, release } */
 async function latestFirmware() {
   if (Date.now() - firmwareCache.at < 10 * 60 * 1000) return firmwareCache.value;
   let value = null;
   try {
-    const rel = await latestRelease();
-    const asset = (name) => (rel.assets || []).find((a) => a.name === name);
+    const r = await fetch(RELEASE_LIST_API, { headers: { Accept: "application/vnd.github+json", "User-Agent": "CtrlWright-Studio" } });
+    if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+    const list = (await r.json()).filter((rel) => !rel.draft && !rel.prerelease);
+    // newest first: the first release that carries firmware has the newest firmware
+    list.sort((a, b) => Date.parse(b.published_at || b.created_at) - Date.parse(a.published_at || a.created_at));
+    const rel = list.find((x) => (x.assets || []).some((a) => a.name === "firmware.bin") && (x.assets || []).some((a) => a.name === "firmware.json"));
+    const asset = (name) => rel && (rel.assets || []).find((a) => a.name === name);
     const bin = asset("firmware.bin"), meta = asset("firmware.json");
     if (bin && meta) {
       const r = await fetch(meta.browser_download_url, { headers: { "User-Agent": "CtrlWright-Studio" } });

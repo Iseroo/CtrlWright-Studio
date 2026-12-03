@@ -1,4 +1,4 @@
-# CtrlWright firmware 2.7.0
+# CtrlWright firmware 2.7.1
 
 For the ESP32-S3 Super Mini on the rev 1.1 PCB (or a breadboard wired the same way, see [../docs/BREADBOARD.md](../docs/BREADBOARD.md)).
 
@@ -6,7 +6,8 @@ Status: 2.5.0 runs on the assembled pad, and updating it from the desktop app wo
 
 ## Updating (2.5.0 and later): from the desktop app
 
-No buttons needed. When a GitHub release has newer firmware, CtrlWright Studio offers it on connecting: open
+No buttons needed. When a GitHub release has newer firmware (an app release, or a firmware-only release with a
+`fw-v*` tag), CtrlWright Studio offers it on connecting: open
 **Pad & app → Firmware update** and press **Download and install**. For your own build, run `pio run`, choose
 `.pio/build/ctrlwright/firmware.bin` there and press **Install on the pad**. It takes about 10 seconds.
 
