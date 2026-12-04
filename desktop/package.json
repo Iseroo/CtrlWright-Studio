@@ -1,7 +1,7 @@
 {
   "name": "ctrlwright-studio",
   "productName": "CtrlWright Studio",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "description": "Configuration and companion app for the CtrlWright",
   "author": "DIY",
   "private": true,

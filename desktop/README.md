@@ -6,8 +6,8 @@ Configures the pad and runs "PC actions". Nothing else needs to be installed to 
 
 | File | Use |
 |---|---|
-| `release/CtrlWrightStudio-Portable-1.7.1.exe` | Portable: copy anywhere and double-click. |
-| `release/CtrlWrightStudio-Setup-1.7.1.exe` | Installer: Start-menu entry, uninstaller, optional "start with Windows", **updates itself**. |
+| `release/CtrlWrightStudio-Portable-1.8.0.exe` | Portable: copy anywhere and double-click. |
+| `release/CtrlWrightStudio-Setup-1.8.0.exe` | Installer: Start-menu entry, uninstaller, optional "start with Windows", **updates itself**. |
 
 Both are about 110 MB because they carry their own browser engine (Electron). Neither is code-signed, so Windows SmartScreen may ask "More info → Run anyway" the first time.
 
