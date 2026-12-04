@@ -101,6 +101,8 @@ export function App() {
   const lockWithPc = useRef(true);
   const ble = useRef<BleLink | null>(null);
   const portName = useRef("USB serial port");
+  const trying = useRef(false);
+  const userOff = useRef(false);
 
   useEffect(() => store("actions", actions), [actions]);
 
@@ -287,7 +289,9 @@ export function App() {
     }
   }, [fail, loadFromPad, note, runPcAction, sendPcState, toast]);
 
-  const connect = useCallback(async (portId?: string) => {
+  const connect = useCallback(async (portId?: string, silent = false) => {
+    if (!silent) userOff.current = false;
+    if (client.current || trying.current) return;
     if (SIMULATE) {
       mock.current = new MockTransport();
       await attach(mock.current);
@@ -297,13 +301,17 @@ export function App() {
       fail("This window cannot use serial ports. Use the desktop app.");
       return;
     }
-    setPorts(null);
+    if (!silent) setPorts(null);
+    trying.current = true;
     try {
-      await window.native?.setPreferredPort(portId ?? null);
+      await window.native?.setPreferredPort(portId ?? null, silent);
       const port = await navigator.serial.requestPort();
       await attach(new WebSerialTransport(port, portName.current));
     } catch {
       // No port was handed over: either the chooser is now open, or nothing is plugged in.
+    } finally {
+      trying.current = false;
+      void window.native?.setPreferredPort(null, false);
     }
   }, [attach, fail]);
 
@@ -311,6 +319,7 @@ export function App() {
     const c = client.current;
     client.current = null;
     known.current = null;
+    userOff.current = true;       // stay disconnected until the pad is plugged in again or Connect is pressed
     await c?.transport.close().catch(() => {});
     setConn({ state: "off" });
   }, []);
@@ -347,8 +356,13 @@ export function App() {
     void native.getSettings().then(setSettings);
     void native.version().then(setVersion);
     native.onAppUpdate(setAppUpdate);
-    window.__padAutoConnect = () => { void connect(); };
-    return () => { window.__padAutoConnect = undefined; };
+    window.__padAutoConnect = (fresh) => {
+      if (fresh) userOff.current = false;
+      if (!userOff.current) void connect(undefined, true);
+    };
+    // safety net: while not connected, look for the pad every few seconds (the plug-in event can be missed)
+    const retry = window.setInterval(() => { if (!userOff.current && !client.current) void connect(undefined, true); }, 4000);
+    return () => { window.__padAutoConnect = undefined; window.clearInterval(retry); };
   }, [connect, note, sendPcState]);
 
   useEffect(() => {

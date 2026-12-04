@@ -156,5 +156,5 @@ The [Firmware release workflow](.github/workflows/firmware-release.yml) builds o
 
 - **PCB:** rev 1.1 is ordered.
 - **Firmware:** version 2.5.0 runs on the assembled pad, including updates from the app. Version 2.6.0 renames the pad to CtrlWright, and 2.7.0 adds the lock and the volume display. Neither has been tested on the pad yet.
-- **Desktop app:** the current version is 1.7.1. It updates itself and the pad from GitHub releases.
+- **Desktop app:** the current version is 1.8.0. It updates itself and the pad from GitHub releases.
 - **Case:** the snap-fit case and the knob have been printed and fit.

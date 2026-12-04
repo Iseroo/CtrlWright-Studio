@@ -6,6 +6,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const ESPRESSIF_VID = 0x303a;
+let silentPick = false;
+function autoConnect(fresh) {
+  if (win && !win.isDestroyed())
+    win.webContents.executeJavaScript(`window.__padAutoConnect && window.__padAutoConnect(${fresh ? "true" : "false"})`, true).catch(() => {});
+}
 const DEV_URL = process.env.CTRLWRIGHT_DEV_URL || "";
 const settingsFile = () => path.join(app.getPath("userData"), "app-settings.json");
 
@@ -58,6 +63,11 @@ function createWindow() {
 
   const ses = win.webContents.session;
   // Web Serial: the page asks for a port, we decide which one it gets.
+  // a pad was plugged in: the page connects on its own (unless the user disconnected on purpose and it is still the same plug)
+  ses.on("serial-port-added", (_e, port) => {
+    if (Number(port.vendorId) !== ESPRESSIF_VID) return;
+    setTimeout(() => autoConnect(true), 1200);        // give the OS a moment to finish setting the port up
+  });
   ses.on("select-serial-port", (event, portList, _webContents, callback) => {
     event.preventDefault();
     const ports = portList.map((p) => ({
@@ -70,6 +80,7 @@ function createWindow() {
     const pads = ports.filter((p) => p.isPad);
     const pick = wanted || (pads.length === 1 ? pads[0] : null);
     preferredPortId = null;
+    if (!pick && silentPick) { callback(""); return; }   // automatic attempt: never open the chooser
     if (pick) {
       win.webContents.send("port-chosen", pick);
       callback(pick.portId);
@@ -325,8 +336,9 @@ async function latestFirmware() {
 ipcMain.handle("get-media", () => lastMedia);
 ipcMain.handle("get-volume", () => lastVolume);
 ipcMain.handle("get-pc-lock", () => pcLocked);
-ipcMain.handle("set-preferred-port", (_e, portId) => {
+ipcMain.handle("set-preferred-port", (_e, portId, silent) => {
   preferredPortId = typeof portId === "string" ? portId : null;
+  silentPick = !!silent;
 });
 ipcMain.handle("run-action", (_e, action) => runAction(action));
 ipcMain.handle("pick-file", async () => {
