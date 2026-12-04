@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("native", {
-  setPreferredPort: (portId) => ipcRenderer.invoke("set-preferred-port", portId),
+  setPreferredPort: (portId, silent) => ipcRenderer.invoke("set-preferred-port", portId, silent),
   onPortList: (cb) => ipcRenderer.on("port-list", (_e, ports) => cb(ports)),
   onPortChosen: (cb) => ipcRenderer.on("port-chosen", (_e, port) => cb(port)),
   onMedia: (cb) => {

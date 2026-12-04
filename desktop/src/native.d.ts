@@ -39,7 +39,7 @@ export interface LatestFirmware {
 }
 
 export interface NativeApi {
-  setPreferredPort(portId: string | null): Promise<void>;
+  setPreferredPort(portId: string | null, silent?: boolean): Promise<void>;
   onPortList(cb: (ports: NativePort[]) => void): void;
   onPortChosen(cb: (port: NativePort) => void): void;
   /** Called with what is playing on the PC ("" when nothing is), now and on every change. */
@@ -67,6 +67,6 @@ export interface NativeApi {
 declare global {
   interface Window {
     native?: NativeApi;
-    __padAutoConnect?: () => void;
+    __padAutoConnect?: (fresh?: boolean) => void;
   }
 }
