@@ -155,7 +155,8 @@ namespace
          "Home page", "On", "Off", "Pair this device?", "Press: yes   Hold: no",
          "Updating firmware", "Do not unplug", "Update failed",
          "Lock now", "Auto-lock", "Locked", "Enter PIN", "Wrong PIN", "Wait %d s", "Locked with the PC", "Set a PIN in the app",
-         "Volume %d%%", "Muted", "Volume +", "Volume -"},
+         "Volume %d%%", "Muted", "Volume +", "Volume -",
+         "Menu keys", "About", "Key %d", "Up", "Down", "Value -", "Value +", "OK", "Close menu", "First item", "Last item", "Knob turn", "Knob press", "Knob hold", "Move", "Firmware", "Needs app", "Connected", "BT signal", "Chip temp.", "Running for", "Free memory", "Storage", "BT address"},
         // Magyar
         {"Beállítások", "Vissza", "Profil", "Felső sáv", "Kapcsolat", "Tekerőgomb", "Fényerő", "Halványítás", "Óra",
          "Nyelv", "Bluetooth",
@@ -169,7 +170,8 @@ namespace
          "Kezdőoldal", "Be", "Ki", "Párosítás?", "Nyomás: igen   Tartás: nem",
          "Frissítés", "Ne húzd ki", "Sikertelen frissítés",
          "Zárolás most", "Automatikus zár", "Zárolva", "Add meg a PIN-t", "Hibás PIN", "Várj %d mp-et", "A géppel együtt zárolva", "Állíts be PIN-t az appban",
-         "Hangerő %d%%", "Némítva", "Hangerő +", "Hangerő -"},
+         "Hangerő %d%%", "Némítva", "Hangerő +", "Hangerő -",
+         "Gombok a menüben", "Eszköz adatai", "%d. gomb", "Fel", "Le", "Érték -", "Érték +", "OK", "Menü bezárása", "Első elem", "Utolsó elem", "Tekerés", "Gombnyomás", "Gomb tartása", "Mozgás", "Firmware", "Szükséges app", "Csatlakozva", "BT jelerősség", "Chip hőfok", "Üzemidő", "Szabad memória", "Tárhely", "BT cím"},
         // Deutsch
         {"Einstellungen", "Zurück", "Profil", "Kopfzeile", "Senden über", "Drehknopf", "Helligkeit", "Abdunkeln", "Uhr",
          "Sprache", "Bluetooth",
@@ -183,7 +185,8 @@ namespace
          "Startseite", "Ein", "Aus", "Gerät koppeln?", "Drücken: ja   Halten: nein",
          "Firmware-Update", "Nicht abstecken", "Update fehlgeschlagen",
          "Jetzt sperren", "Auto-Sperre", "Gesperrt", "PIN eingeben", "Falsche PIN", "Warte %d s", "Mit dem PC gesperrt", "PIN in der App festlegen",
-         "Lautstärke %d%%", "Stumm", "Lauter", "Leiser"},
+         "Lautstärke %d%%", "Stumm", "Lauter", "Leiser",
+         "Menütasten", "Geräteinfo", "Taste %d", "Hoch", "Runter", "Wert -", "Wert +", "OK", "Menü schließen", "Erster Eintrag", "Letzter Eintrag", "Knopf drehen", "Knopf drücken", "Knopf halten", "Bewegen", "Firmware", "Benötigte App", "Verbunden", "BT-Signal", "Chiptemp.", "Laufzeit", "Freier Speicher", "Speicher", "BT-Adresse"},
         // Español
         {"Ajustes", "Atrás", "Perfil", "Barra superior", "Enviar por", "Rueda", "Brillo", "Atenuar", "Reloj",
          "Idioma", "Bluetooth",
@@ -197,7 +200,8 @@ namespace
          "Página inicial", "Sí", "No", "¿Emparejar?", "Pulsar: sí   Mantener: no",
          "Actualizando", "No desconectar", "Error al actualizar",
          "Bloquear ahora", "Bloqueo auto", "Bloqueado", "Introduce el PIN", "PIN incorrecto", "Espera %d s", "Bloqueado con el PC", "Pon un PIN en la app",
-         "Volumen %d%%", "Silencio", "Volumen +", "Volumen -"},
+         "Volumen %d%%", "Silencio", "Volumen +", "Volumen -",
+         "Teclas del menú", "Información", "Tecla %d", "Arriba", "Abajo", "Valor -", "Valor +", "OK", "Cerrar menú", "Primer elemento", "Último elemento", "Girar rueda", "Pulsar rueda", "Mantener rueda", "Mover", "Firmware", "App necesaria", "Conectado", "Señal BT", "Temp. del chip", "Encendido", "Memoria libre", "Almacenamiento", "Dirección BT"},
         // Français
         {"Réglages", "Retour", "Profil", "Barre du haut", "Envoi par", "Molette", "Luminosité", "Veille écran", "Horloge",
          "Langue", "Bluetooth",
@@ -211,7 +215,8 @@ namespace
          "Page d'accueil", "Oui", "Non", "Associer ?", "Appui : oui   Long : non",
          "Mise à jour", "Ne pas débrancher", "Échec de la mise à jour",
          "Verrouiller", "Verrou auto", "Verrouillé", "Saisir le PIN", "PIN incorrect", "Attendre %d s", "Verrouillé avec le PC", "Définir un PIN dans l'app",
-         "Volume %d%%", "Muet", "Volume +", "Volume -"},
+         "Volume %d%%", "Muet", "Volume +", "Volume -",
+         "Touches du menu", "Infos appareil", "Touche %d", "Haut", "Bas", "Valeur -", "Valeur +", "OK", "Fermer le menu", "Premier élément", "Dernier élément", "Tourner molette", "Appui molette", "Maintenir molette", "Déplacer", "Firmware", "App requise", "Connecté", "Signal BT", "Temp. de la puce", "Allumé depuis", "Mémoire libre", "Stockage", "Adresse BT"},
     };
     const char *const LANG_NAMES[settings::LANG_COUNT] = {"English", "Magyar", "Deutsch", "Español", "Français"};
 }

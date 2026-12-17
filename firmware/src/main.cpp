@@ -3,6 +3,7 @@
 //
 // Knob: turning does what "Knob turns" in the settings says (pages by default, or volume, or key selection),
 // a short press is the matching action (first page / mute / run the selected key), holding it opens the settings.
+// In the settings the keys navigate as well (1 back, 2 up, 8 down, 4 / 6 change a value, 5 OK; see menu.cpp).
 #include <Arduino.h>
 #include "app.h"
 #include "config.h"
@@ -187,7 +188,14 @@ void loop()
     while (input::nextKeyPress(key))
     {
         ui::activity();
-        if (menu::open() || key >= app::slotCount())
+        if (menu::open())
+        {
+            uint32_t waiting = 0;
+            if (!hid::pairingPending(waiting))  // the pairing question covers the menu: leave it alone
+                menu::key(key);
+            continue;
+        }
+        if (key >= app::slotCount())
             continue;
         if (settings::knobMode == settings::KNOB_SELECT)
             app::select(key);
@@ -280,6 +288,7 @@ void loop()
         break;
     }
 
+    menu::tick();
     protocol::poll();
     ui::tick();
     delay(1);

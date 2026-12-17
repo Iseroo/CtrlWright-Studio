@@ -2,7 +2,9 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION   "2.7.1"
+#define FW_VERSION   "2.8.0"
+// oldest CtrlWright Studio that knows everything this firmware does (shown under "About")
+#define MIN_APP_VERSION "1.7.0"
 #define DEVICE_NAME  "CtrlWright"
 
 namespace pins

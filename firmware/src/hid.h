@@ -24,6 +24,7 @@ namespace hid
 
     bool usbReady();            // a USB host has enumerated the pad
     bool bleConnected();        // a Bluetooth host is connected
+    int bleRssi();              // signal strength of that connection in dBm, 0 when there is none
     bool usingBle();            // where key presses currently go
     bool anyOutput();
 
@@ -59,6 +60,7 @@ namespace blehid
     void begin();
     void setEnabled(bool on);
     bool connected();
+    int rssi();                 // dBm of the first connection, 0 if not connected
     bool pairingPending(uint32_t &pin);
     void answerPairing(bool accept);
     void sendKeys(const hid::Report &r);

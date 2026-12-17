@@ -121,6 +121,7 @@ void hid::begin()
 
 bool hid::usbReady() { return usbhid::ready(); }
 bool hid::bleConnected() { return blehid::connected(); }
+int hid::bleRssi() { return blehid::rssi(); }
 bool hid::usingBle() { return toBle(); }
 bool hid::anyOutput() { return toUsb() || toBle(); }
 hid::Output hid::mode() { return outMode; }

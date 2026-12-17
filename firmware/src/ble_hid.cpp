@@ -135,6 +135,22 @@ bool blehid::connected()
     return enabled && isConnected;
 }
 
+int blehid::rssi()
+{
+    if (!connected())
+        return 0;
+    NimBLEServer *server = NimBLEDevice::getServer();
+    if (!server)
+        return 0;
+    for (uint16_t handle : server->getPeerDevices())
+    {
+        int8_t value = 0;
+        if (ble_gap_conn_rssi(handle, &value) == 0 && value != 127)     // 127 = not available
+            return value;
+    }
+    return 0;
+}
+
 bool blehid::pairingPending(uint32_t &pin)
 {
     pin = pendingPin;

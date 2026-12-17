@@ -1,5 +1,13 @@
 // Settings menu on the pad. Hold the knob to open it. Turn to move, press to open a sub-menu or pick a choice,
 // hold again to leave. Every item of the main list opens its own list of choices.
+//
+// The keys work in the menu too (numbered 1..9 from the top left, like a phone keypad):
+//   1 back        2 up          3 close the menu
+//   4 value -     5 OK          6 value +
+//   7 first row   8 down        9 last row
+// Left and right change the highlighted item's value in place, without opening it.
+#include <LittleFS.h>
+#include <esp_mac.h>
 #include "app.h"
 #include "config.h"
 #include "hid.h"
@@ -12,14 +20,14 @@ namespace
     enum Screen : int
     {
         SC_MAIN, SC_PROFILE, SC_TOPBAR, SC_HOME, SC_OUTPUT, SC_KNOB, SC_BRIGHT, SC_DIM, SC_CLOCK, SC_LANGUAGE, SC_BLUETOOTH,
-        SC_LOCK, SC_AUTOLOCK
+        SC_LOCK, SC_AUTOLOCK, SC_KEYS, SC_ABOUT
     };
     // main list, in this order; the last row is "Back"
     const Screen MAIN_ITEMS[] = {SC_LOCK, SC_PROFILE, SC_TOPBAR, SC_HOME, SC_OUTPUT, SC_KNOB, SC_BRIGHT, SC_DIM, SC_AUTOLOCK, SC_CLOCK,
-                                 SC_LANGUAGE, SC_BLUETOOTH};
+                                 SC_LANGUAGE, SC_BLUETOOTH, SC_KEYS, SC_ABOUT};
     const int MAIN_COUNT = sizeof(MAIN_ITEMS) / sizeof(MAIN_ITEMS[0]);
 
-    const int MAX_ROWS = 14;
+    const int MAX_ROWS = 16;
     ui::MenuRow rows[MAX_ROWS];
     char text[MAX_ROWS][28];
     char valueText[MAX_ROWS][28];
@@ -31,6 +39,7 @@ namespace
     int sel = 0;
     bool editing = false;           // clock: the knob changes the highlighted number
     bool forgotten = false;         // "Done" next to Bluetooth after forgetting
+    uint32_t aboutDrawnMs = 0;      // the info screen refreshes its live values (signal, temperature, ...)
 
     const StrId INFO_NAMES[] = {S_INFO_CLOCK, S_INFO_DATE, S_INFO_MEDIA, S_INFO_PROFILE, S_INFO_OFF};
     const StrId KNOB_NAMES[] = {S_KNOB_PAGES, S_KNOB_VOLUME, S_KNOB_SELECT};
@@ -74,6 +83,8 @@ namespace
         case SC_BLUETOOTH: return S_BLUETOOTH;
         case SC_LOCK: return S_LOCK_NOW;
         case SC_AUTOLOCK: return S_AUTOLOCK;
+        case SC_KEYS: return S_MENU_KEYS;
+        case SC_ABOUT: return S_ABOUT;
         default: return S_SETTINGS;
         }
     }
@@ -121,11 +132,78 @@ namespace
             else
                 snprintf(out, n, "%s", tr(S_NOT_SET));
             break;
+        case SC_ABOUT: snprintf(out, n, "v%s", FW_VERSION); break;
         case SC_BLUETOOTH:
             snprintf(out, n, "%s", forgotten ? tr(S_DONE) : tr(settings::bleEnabled ? S_ON : S_OFF));
             break;
         default: break;
         }
+    }
+
+    void addKey(int number, StrId action)
+    {
+        char key[16];
+        snprintf(key, sizeof(key), tr(S_KEY_FMT), number);
+        add(key, tr(action));
+    }
+
+    // What every key does in the menu (the same table as at the top of this file).
+    void buildKeys()
+    {
+        addKey(1, S_BACK);
+        addKey(2, S_UP);
+        addKey(3, S_CLOSE_MENU);
+        addKey(4, S_VALUE_PREV);
+        addKey(5, S_OK);
+        addKey(6, S_VALUE_NEXT);
+        addKey(7, S_FIRST_ITEM);
+        addKey(8, S_DOWN);
+        addKey(9, S_LAST_ITEM);
+        add(tr(S_KNOB_TURN), tr(S_MOVE));
+        add(tr(S_KNOB_PRESS), tr(S_OK));
+        add(tr(S_KNOB_HOLD), tr(S_CLOSE_MENU));
+    }
+
+    // Device information. Signal, temperature, uptime and memory are live: menu::tick() redraws them.
+    void buildAbout()
+    {
+        char buf[28];
+        add(tr(S_FIRMWARE), FW_VERSION);
+        snprintf(buf, sizeof(buf), "%s+", MIN_APP_VERSION);
+        add(tr(S_APP_NEEDED), buf);
+
+        add(tr(S_USB), tr(hid::usbReady() ? S_CONNECTED : S_NOT_CONNECTED));
+        if (!settings::bleEnabled)
+            snprintf(buf, sizeof(buf), "%s", tr(S_OFF));
+        else
+            snprintf(buf, sizeof(buf), "%s", tr(hid::bleConnected() ? S_CONNECTED : S_NOT_CONNECTED));
+        add(tr(S_BLUETOOTH), buf);
+        int rssi = hid::bleRssi();
+        if (rssi != 0)
+            snprintf(buf, sizeof(buf), "%d dBm", rssi);
+        else
+            snprintf(buf, sizeof(buf), "-");
+        add(tr(S_SIGNAL), buf);
+        if (!hid::anyOutput())
+            snprintf(buf, sizeof(buf), "-");
+        else
+            snprintf(buf, sizeof(buf), "%s", hid::usingBle() ? tr(S_BLUETOOTH) : tr(S_USB));
+        add(tr(S_OUTPUT), buf);
+
+        snprintf(buf, sizeof(buf), "%.0f \xC2\xB0" "C", temperatureRead());
+        add(tr(S_TEMP), buf);
+        uint32_t minutes = millis() / 60000UL;
+        snprintf(buf, sizeof(buf), "%luh %02lum", (unsigned long)(minutes / 60), (unsigned long)(minutes % 60));
+        add(tr(S_UPTIME), buf);
+        snprintf(buf, sizeof(buf), "%lu KB", (unsigned long)(ESP.getFreeHeap() / 1024));
+        add(tr(S_FREE_RAM), buf);
+        snprintf(buf, sizeof(buf), "%lu / %lu KB", (unsigned long)(LittleFS.usedBytes() / 1024),
+                 (unsigned long)(LittleFS.totalBytes() / 1024));
+        add(tr(S_STORAGE), buf);
+        uint8_t mac[6] = {0};
+        esp_read_mac(mac, ESP_MAC_BT);
+        snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        add(tr(S_BT_ADDRESS), buf);
     }
 
     void build()
@@ -200,6 +278,13 @@ namespace
             break;
         case SC_LOCK:
             break;
+        case SC_KEYS:
+            buildKeys();
+            break;
+        case SC_ABOUT:
+            buildAbout();
+            aboutDrawnMs = millis();
+            break;
         case SC_BLUETOOTH:
             add(tr(S_ON), nullptr, settings::bleEnabled);
             add(tr(S_OFF), nullptr, !settings::bleEnabled);
@@ -207,6 +292,15 @@ namespace
             break;
         }
         add(tr(S_BACK));
+    }
+
+    uint32_t valuesHash()
+    {
+        uint32_t h = 2166136261u;                    // FNV-1a over the right-hand texts
+        for (int i = 0; i < rowCount; i++)
+            for (const char *c = valueText[i]; *c; c++)
+                h = (h ^ (uint8_t)*c) * 16777619u;
+        return h;
     }
 
     void draw()
@@ -247,9 +341,10 @@ namespace
         draw();
     }
 
-    void choose(int index)
+    // Make choice `index` of list `s` the current one (does not save or redraw).
+    void apply(Screen s, int index)
     {
-        switch (screen)
+        switch (s)
         {
         case SC_PROFILE:
             if (index != store::activeProfile)
@@ -284,8 +379,118 @@ namespace
             break;
         default: break;
         }
+    }
+
+    void choose(int index)
+    {
+        apply(screen, index);
         settings::save();
         toMain();
+    }
+
+    // How many choices list `s` has, and whether stepping past the end wraps round (named options) or stops
+    // (ordered ones such as brightness). 0 = the item has no value to step (actions, the clock, info screens).
+    int choiceCount(Screen s, bool &wraps)
+    {
+        wraps = true;
+        switch (s)
+        {
+        case SC_PROFILE: return PROFILE_COUNT;
+        case SC_TOPBAR: return settings::INFO_MODE_COUNT;
+        case SC_OUTPUT: return 3;
+        case SC_KNOB: return settings::KNOB_MODE_COUNT;
+        case SC_LANGUAGE: return settings::LANG_COUNT;
+        case SC_BLUETOOTH: return 2;                 // on / off; "Forget pairings" only by pressing OK
+        case SC_HOME: wraps = false; return MAX_PAGES;
+        case SC_BRIGHT: wraps = false; return settings::BRIGHT_CHOICES;
+        case SC_DIM: wraps = false; return settings::DIM_CHOICES;
+        case SC_AUTOLOCK: wraps = false; return lock::hasPin() ? settings::AUTOLOCK_CHOICES : 0;
+        default: return 0;
+        }
+    }
+
+    // Step the value of list `s` by `dir` without opening it. Returns the new choice, or -1 if nothing changed.
+    int stepValue(Screen s, int dir)
+    {
+        bool wraps = true;
+        int count = choiceCount(s, wraps);
+        if (count == 0)
+            return -1;
+        int from = currentChoice(s);
+        int to = wraps ? ((from + dir) % count + count) % count : constrain(from + dir, 0, count - 1);
+        if (to == from)
+            return -1;
+        if (s == SC_BLUETOOTH)
+            forgotten = false;
+        apply(s, to);
+        settings::save();
+        return to;
+    }
+
+    void stepClock(int row, int delta)
+    {
+        int h = 12, m = 0;
+        if (wallclock::valid())
+            wallclock::get(h, m);
+        if (row == 0)
+            h = ((h + delta) % 24 + 24) % 24;
+        else
+            m = ((m + delta) % 60 + 60) % 60;
+        wallclock::setTime(h, m);
+    }
+
+    // Left / right: change the highlighted item's value in place.
+    void sideways(int dir)
+    {
+        bool last = sel == rowCount - 1;
+        if (last)
+            return;
+        if (screen == SC_MAIN)
+        {
+            if (stepValue(MAIN_ITEMS[sel], dir) >= 0)
+                draw();
+            return;
+        }
+        if (screen == SC_CLOCK)
+        {
+            stepClock(sel, dir);
+            draw();
+            return;
+        }
+        int to = stepValue(screen, dir);             // inside a list: pick the neighbouring choice, stay here
+        if (to >= 0)
+        {
+            sel = to;
+            draw();
+        }
+    }
+
+    void moveTo(int row)
+    {
+        row = constrain(row, 0, rowCount - 1);
+        if (row != sel)
+        {
+            sel = row;
+            draw();
+        }
+    }
+
+    // Key 1: one level up (or stop editing the clock); from the main list it closes the menu.
+    void back()
+    {
+        if (editing)
+        {
+            editing = false;
+            draw();
+        }
+        else if (screen == SC_MAIN)
+        {
+            menu::close();
+        }
+        else
+        {
+            toMain();
+        }
     }
 }
 
@@ -328,14 +533,7 @@ void menu::turn(int detents)
         return;
     if (editing)
     {
-        int h = 12, m = 0;
-        if (wallclock::valid())
-            wallclock::get(h, m);
-        if (sel == 0)
-            h = ((h + detents) % 24 + 24) % 24;
-        else
-            m = ((m + detents) % 60 + 60) % 60;
-        wallclock::setTime(h, m);
+        stepClock(sel, detents);
         draw();
         return;
     }
@@ -374,6 +572,8 @@ void menu::click()
         toMain();
         return;
     }
+    if (screen == SC_KEYS || screen == SC_ABOUT)     // read-only lists: only "Back" does something
+        return;
     if (screen == SC_CLOCK)
     {
         if (!editing && !wallclock::valid())
@@ -383,4 +583,54 @@ void menu::click()
         return;
     }
     choose(sel);
+}
+
+void menu::key(int index)
+{
+    if (!isOpen)
+        return;
+    switch (index)
+    {
+    case 0: back(); break;                                  // 1
+    case 1:                                                 // 2: up (while editing the clock: number up)
+        if (editing)
+        {
+            stepClock(sel, 1);
+            draw();
+        }
+        else
+        {
+            moveTo(sel - 1);
+        }
+        break;
+    case 2: close(); break;                                 // 3
+    case 3: sideways(-1); break;                            // 4
+    case 4: click(); break;                                 // 5
+    case 5: sideways(1); break;                             // 6
+    case 6: if (!editing) moveTo(0); break;                 // 7
+    case 7:                                                 // 8: down (while editing the clock: number down)
+        if (editing)
+        {
+            stepClock(sel, -1);
+            draw();
+        }
+        else
+        {
+            moveTo(sel + 1);
+        }
+        break;
+    case 8: if (!editing) moveTo(rowCount - 1); break;      // 9
+    default: break;
+    }
+}
+
+void menu::tick()
+{
+    if (!isOpen || screen != SC_ABOUT || millis() - aboutDrawnMs < 1000)
+        return;
+    // rebuild the rows and redraw only if a value changed (a redraw restarts any scrolling text)
+    uint32_t before = valuesHash();
+    build();
+    if (valuesHash() != before)
+        draw();
 }

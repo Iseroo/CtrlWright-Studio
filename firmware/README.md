@@ -49,6 +49,18 @@ pio run -t upload
 
 Turn to move, press to open an item. Each item opens its own list; the current choice has a tick.
 
+The keys work in the menu too (numbered like a phone keypad, 1 at the top left). Left and right change the
+highlighted item's value in place, without opening it (in a list they pick the neighbouring choice).
+
+| Key | In the menu |
+|---|---|
+| 1 | Back (from the main list: close the menu; while editing the clock: stop editing) |
+| 2 / 8 | Up / down (while editing the clock: number up / down) |
+| 4 / 6 | Value - / value + |
+| 5 | OK (same as pressing the knob) |
+| 3 | Close the menu |
+| 7 / 9 | Jump to the first / last row |
+
 | Item | Choices |
 |---|---|
 | Lock now | Locks the pad (only once a PIN is set in the app) |
@@ -63,6 +75,8 @@ Turn to move, press to open an item. Each item opens its own list; the current c
 | Clock | Hours and minutes (press to edit, turn, press again) |
 | Language | English, Magyar, Deutsch, Español, Français |
 | Bluetooth | On, Off, Forget pairings |
+| Menu keys | What each key does in the menu |
+| About | Firmware version, oldest app it needs, USB and Bluetooth state, Bluetooth signal (dBm), chip temperature, time since power-up, free memory, storage used, Bluetooth address (live) |
 
 ## Screen
 

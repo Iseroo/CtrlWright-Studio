@@ -22,7 +22,7 @@ A DIY macro keyboard with nine mechanical keys, a 1.3" colour screen and a push-
   - a jump to another page;
   - a **PC action**: the desktop app starts a program, opens a file or website, or runs a command.
 - **Screen (240 × 240):** the nine keys as tiles with a name or a picture. The top bar shows the clock, the date, what the PC is playing, or the profile name.
-- **Knob:** turning changes the page (or the volume, or the selected key), pressing goes to the home page, and holding opens the settings menu.
+- **Knob:** turning changes the page (or the volume, or the selected key), pressing goes to the home page, and holding opens the settings menu. In the menu the keys work as arrows (2 4 6 8), OK (5) and back (1).
 - **USB and Bluetooth LE:** plugged in, keys go over USB; on a charger or power bank, over Bluetooth. Bluetooth pairing is confirmed on the pad.
 - **Lock:** a 4 to 8 digit PIN, typed on the keys. Lock it from the menu, with a key, from the app, or after a set idle time. The app can always unlock it.
 - **Locks with the PC:** when Windows locks, the pad locks; when Windows unlocks, so does the pad (USB, or Bluetooth with the app running).

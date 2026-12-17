@@ -46,6 +46,8 @@ namespace menu
     void close();
     void turn(int detents);
     void click();
+    void key(int index);        // a key pressed while the menu is open (0..8, see menu.cpp)
+    void tick();                // call every loop: keeps the live values of the info screen fresh
 }
 
 // Locking the pad: with a PIN (menu, a "Lock" key, the PC app, or after some idle time), or together with the
