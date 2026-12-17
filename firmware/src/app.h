@@ -13,18 +13,53 @@ namespace app
     void goHome();              // the page chosen as "Home page" (or the first page that has keys)
     void profileSwitched();     // another profile was loaded: go to its first page and redraw
     void select(int localIdx);
-    void fire(int localIdx);    // run the macro in that cell of the current page
+    // Run one action of the key in that cell of the current page: V_TAP (a press), V_DOUBLE or V_HOLD.
+    // A toggle key's press runs the action of its current state and then flips the state.
+    void fire(int localIdx, int variant = 0);
+    void redrawScreen();        // whatever belongs on screen now: lock screen, menu or the keys
+}
+
+// Telling apart a press, a double press and a hold (see keys.cpp). Keys without a double-press or hold action
+// fire as soon as they go down.
+namespace keys
+{
+    void press(int localIdx);   // a key went down (not while the menu or the lock screen is shown)
+    void tick();                // call every loop
+    void cancel();              // forget anything pending (page or profile changed, menu opened)
 }
 
 namespace macro
 {
-    // Run slot `globalIdx` (0..26). Returns false if nothing was sent because no host is connected.
-    bool run(int globalIdx);
+    // Run action `variant` of slot `globalIdx` (0..26). Returns false if nothing was sent because no host is connected.
+    bool run(int globalIdx, int variant = 0);
+    // Type UTF-8 text: through the PC app when it is listening over USB (any character, any keyboard layout),
+    // otherwise as key presses (US layout) plus the chosen Unicode method for anything else.
+    void typeText(const char *utf8);
+    void typeChar(uint32_t codepoint);
 }
 
 namespace protocol
 {
     void poll();                // handle pending serial commands from the PC app
+    bool appListening();        // CtrlWright Studio sent something over USB in the last 25 s
+}
+
+// Wi-Fi: the pad sends web requests itself (key kind "Web request"), no PC needed. Network and password come
+// from the PC app and are kept in flash.
+namespace wifi
+{
+    void begin();               // connects in the background if Wi-Fi is on and a network is set
+    void tick();
+    void setEnabled(bool on);
+    bool configured();
+    void setNetwork(const char *ssid, const char *password);   // "" ssid forgets the network
+    const char *ssid();
+    bool connected();
+    String ip();
+    int rssi();                 // dBm, 0 if not connected
+    // Send the request stored for an action ("METHOD\nURL\nHEADER\nBODY"). Returns the HTTP status, or a negative
+    // number if it could not be sent (no Wi-Fi, bad URL, timeout).
+    int request(const char *spec);
 }
 
 namespace fwupdate
@@ -67,6 +102,7 @@ namespace lock
     void backspace();
     void submit();
     void tick();                // auto-lock after idle time, lock-out countdown
+    void redraw();              // the lock screen again (after the screen slept)
 }
 
 // Volume shown on the pad when it changes it. The level comes from the PC app (USB, or Bluetooth through the

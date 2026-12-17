@@ -2,7 +2,7 @@
 //   WebSerialTransport  the real USB serial port (Web Serial, built into Electron/Chromium)
 //   MockTransport       a simulated pad that speaks the same protocol. Development only (npm run dev, "?sim"):
 //                       it is not reachable from the packaged app.
-import { IMG_H, IMG_W, MAX_PAGES, MAX_SEQ_STEPS, MAX_SLOTS, SLOTS_PER_PAGE, type SeqStep } from "./model";
+import { IMG_H, IMG_W, MAX_PAGES, MAX_SLOTS, SLOTS_PER_PAGE } from "./model";
 
 export interface Transport {
   readonly name: string;
@@ -69,16 +69,28 @@ export class WebSerialTransport implements Transport {
   }
 }
 
-interface MockSlot {
-  type: "HID" | "CDC" | "SEQ";
-  label: string;
+interface MockStep { code: number; mods: number; delayMs: number; action: number }
+interface MockAct {
+  type: "HID" | "CDC" | "SEQ" | "TXT" | "WEB";
   mods: number;
   keys: number[];
   event: string;
+  steps: MockStep[];
+  blob: string;           // base64 text (TXT) or request (WEB)
+}
+interface MockSlot {
+  label: string;
   image: string;          // base64 of the RGB565 data, "" = none
-  steps: SeqStep[];
+  image2: string;
+  flags: number;
+  altMask: number;
+  toggle: boolean;
+  label2: string;
+  acts: MockAct[];        // press, double, hold, second
 }
 interface MockProfile { name: string; counts: number[]; slots: MockSlot[] }
+
+const mockAct = (): MockAct => ({ type: "HID", mods: 0, keys: [0, 0, 0, 0, 0, 0], event: "", steps: [], blob: "" });
 
 function mockProfile(name: string): MockProfile {
   const d: [string, number, number][] = [["Copy", 99, 1], ["Paste", 118, 1], ["Undo", 122, 1], ["Vol -", 0xf2, 0], ["Play", 0xf0, 0],
@@ -86,12 +98,16 @@ function mockProfile(name: string): MockProfile {
   const slots: MockSlot[] = [];
   for (let i = 0; i < MAX_SLOTS; i++) {
     const def = d[i];
-    slots.push({ type: "HID", label: def ? def[0] : "", mods: def ? def[2] : 0, keys: [def ? def[1] : 0, 0, 0, 0, 0, 0], event: "", image: "", steps: [] });
+    const acts = [mockAct(), mockAct(), mockAct(), mockAct()];
+    if (def) { acts[0].mods = def[2]; acts[0].keys = [def[1], 0, 0, 0, 0, 0]; }
+    slots.push({ label: def ? def[0] : "", image: "", image2: "", flags: 0, altMask: 1, toggle: false, label2: "", acts });
   }
   return { name, counts: [9, 0, 0], slots };
 }
 
-/** Behaves like firmware 2.3 as far as the serial protocol goes. */
+const SIM_STEPS = 64;
+
+/** Behaves like firmware 2.9 as far as the serial protocol goes. */
 export class MockTransport implements Transport {
   readonly name = "Simulated pad";
   onLine: (line: string) => void = () => {};
@@ -100,13 +116,15 @@ export class MockTransport implements Transport {
   private active = 0;
   private page = 0;
   private out = "AUTO";
-  private img: { slot: number; data: string } | null = null;
+  private img: { slot: number; second: boolean; data: string } | null = null;
   private fw: { size: number; got: number } | null = null;
   private open_ = false;
+  private wifi = { on: false, ssid: "", connected: false };
   media = "";
   volume = "";
   lock = 0;               // 0 none, 1 PC, 2 PIN
   pin = "";
+  sleeping = false;
 
   private get p() { return this.profiles[this.active]; }
 
@@ -117,21 +135,34 @@ export class MockTransport implements Transport {
     lines.forEach((l, i) => setTimeout(() => this.open_ && this.onLine(l), 3 + Math.floor(i / 8)));
   }
 
-  /** Pretend a key was pressed on the pad. */
-  simulatePress(local: number) {
+  /** Pretend a key was pressed on the pad (variant: 0 press, 1 double, 2 hold). */
+  simulatePress(local: number, variant = 0) {
     const gi = this.page * SLOTS_PER_PAGE + local;
     const s = this.p.slots[gi];
     if (local >= this.p.counts[this.page]) return;
-    if (s.type === "CDC") this.reply(`EVENT:${s.event}`, `FIRED:${gi}`);
-    else this.reply(`FIRED:${gi}`);
+    const used = variant && s.altMask & (1 << variant) ? variant : 0;
+    const isToggle = (s.flags & 1) !== 0 && used === 0;           // only a plain press switches a two-state key
+    const a = s.acts[isToggle && s.toggle ? 3 : used];
+    const out: string[] = [];
+    if (a.type === "CDC") out.push(`EVENT:${a.event}`);
+    if (a.type === "TXT") out.push(`TYPE:${a.blob}`);
+    if (a.type === "WEB") out.push(`WEB:${gi}:${this.wifi.connected ? 200 : -1}`);
+    if (isToggle) {
+      s.toggle = !s.toggle;
+      out.push(`TOGGLE:${gi}:${s.toggle ? 1 : 0}`);
+    }
+    out.push(used ? `FIRED:${gi}:${used}` : `FIRED:${gi}`);
+    this.reply(...out);
   }
 
   async write(line: string) {
     const valid = (i: number) => Number.isInteger(i) && i >= 0 && i < MAX_SLOTS;
     const slots = this.p.slots, counts = this.p.counts;
+    const variantOk = (v: number) => Number.isInteger(v) && v >= 0 && v < 4;
     if (line === "PING") return this.reply("PONG");
     if (line === "GET_INFO") {
-      return this.reply(`INFO:FW:2.7.0-sim:USB:1:BLE:0:OUT:${this.out}:PROFILE:${this.active}:OTA:1:SLOT:app0:LOCK:${this.lock}:PIN:${this.pin ? 1 : 0}`);
+      return this.reply(`INFO:FW:2.9.0-sim:USB:1:BLE:0:OUT:${this.out}:PROFILE:${this.active}:OTA:1:SLOT:app0:LOCK:${this.lock}:PIN:${this.pin ? 1 : 0}` +
+        `:KEYS:2:WIFI:${this.wifi.connected ? 2 : this.wifi.on ? 1 : 0}:MAXSTEPS:${SIM_STEPS}`);
     }
     if (line === "LOCK") {
       if (!this.pin) return this.reply("ERR:NO_PIN");
@@ -148,6 +179,21 @@ export class MockTransport implements Transport {
       if (on && this.lock === 0) { this.lock = 1; return this.reply("LOCKED:1", "ACK:PC_LOCK"); }
       if (!on && this.lock === 1) { this.lock = 0; return this.reply("UNLOCKED", "ACK:PC_LOCK"); }
       return this.reply("ACK:PC_LOCK");
+    }
+    if (line.startsWith("PC_SLEEP:")) { this.sleeping = line.endsWith("1"); return this.reply("ACK:PC_SLEEP"); }
+    if (line.startsWith("WIFI_SET:")) {
+      const [ssid] = line.slice(9).split(":");
+      this.wifi = { on: !!ssid, ssid: ssid ? atob(ssid) : "", connected: !!ssid };
+      return this.reply("ACK:WIFI_SET");
+    }
+    if (line.startsWith("WIFI_ENABLE:")) {
+      this.wifi.on = line.endsWith("1");
+      this.wifi.connected = this.wifi.on && !!this.wifi.ssid;
+      return this.reply("ACK:WIFI_ENABLE");
+    }
+    if (line === "GET_WIFI") {
+      const w = this.wifi;
+      return this.reply(`WIFI:${w.on ? 1 : 0}:${w.connected ? 1 : 0}:${btoa(w.ssid)}:${w.connected ? "192.168.1.77" : ""}:${w.connected ? -58 : 0}`);
     }
     if (line.startsWith("SET_PIN:")) {
       const pin = line.slice(8);
@@ -193,23 +239,65 @@ export class MockTransport implements Transport {
       if (p >= 0 && p < MAX_PAGES && n >= 0 && n <= SLOTS_PER_PAGE) { counts[p] = n; this.reply("ACK:COUNT"); }
       return;
     }
+    const setAct = (a: MockAct, type: string, mods: string, keys: string, event: string) => {
+      const t = (["HID", "CDC", "TXT", "WEB"].includes(type) ? type : "HID") as MockAct["type"];
+      if (type !== "SEQ") a.type = t;
+      a.mods = Number(mods) || 0;
+      a.keys = [...keys.split(",").map((k) => Number(k) || 0), 0, 0, 0, 0, 0, 0].slice(0, 6);
+      a.event = event;
+    };
     if (line.startsWith("SET_SLOT:")) {
       const parts = line.slice(9).split(":");
       const idx = Number(parts[0]);
       if (!valid(idx) || parts.length < 6) return;
       const s = slots[idx];
-      s.type = parts[1] === "CDC" ? "CDC" : "HID";
       s.label = parts[2];
-      s.mods = Number(parts[3]) || 0;
-      s.keys = [...parts[4].split(",").map((k) => Number(k) || 0), 0, 0, 0, 0, 0, 0].slice(0, 6);
-      s.event = parts.slice(5).join(":");
+      setAct(s.acts[0], parts[1], parts[3], parts[4], parts.slice(5).join(":"));
       const pg = Math.floor(idx / SLOTS_PER_PAGE), local = idx % SLOTS_PER_PAGE;
       if (local + 1 > counts[pg]) counts[pg] = local + 1;
       return this.reply(`ACK:${idx}`);
     }
+    if (line.startsWith("SET_ACT:")) {
+      const parts = line.slice(8).split(":");
+      const idx = Number(parts[0]), v = Number(parts[1]);
+      if (!valid(idx) || !variantOk(v) || parts.length < 6) return;
+      setAct(slots[idx].acts[v], parts[2], parts[3], parts[4], parts.slice(5).join(":"));
+      return this.reply(`ACK:ACT:${idx}:${v}`);
+    }
+    if (line.startsWith("SET_KEY:")) {
+      const [idx, flags, mask] = line.slice(8).split(":").map(Number);
+      if (!valid(idx)) return;
+      const s = slots[idx];
+      s.flags = flags;
+      s.altMask = mask | 1;
+      for (let v = 1; v < 4; v++) if (!(s.altMask & (1 << v))) s.acts[v] = mockAct();
+      if (!(flags & 1)) { s.label2 = ""; s.image2 = ""; s.toggle = false; }
+      return this.reply(`ACK:KEY:${idx}`);
+    }
+    if (line.startsWith("SET_LABEL2:")) {
+      const rest = line.slice(11), c = rest.indexOf(":"), idx = Number(rest.slice(0, c));
+      if (valid(idx)) { slots[idx].label2 = rest.slice(c + 1); this.reply(`ACK:LABEL2:${idx}`); }
+      return;
+    }
+    if (line.startsWith("SET_TOGGLE:")) {
+      const [idx, on] = line.slice(11).split(":").map(Number);
+      if (valid(idx)) { slots[idx].toggle = on === 1; this.reply(`ACK:TOGGLE:${idx}`); }
+      return;
+    }
+    if (line.startsWith("SET_TEXT:") || line.startsWith("SET_WEB:")) {
+      const web = line.startsWith("SET_WEB:");
+      const parts = line.slice(web ? 8 : 9).split(":");
+      const idx = Number(parts[0]), v = Number(parts[1]);
+      if (!valid(idx) || !variantOk(v)) return;
+      const a = slots[idx].acts[v];
+      a.type = web ? "WEB" : "TXT";
+      a.blob = parts[2] ?? "";
+      a.steps = [];
+      return this.reply(`ACK:${web ? "WEB" : "TEXT"}:${idx}:${v}`);
+    }
     if (line.startsWith("IMG_BEGIN:")) {
-      const idx = Number(line.slice(10));
-      if (valid(idx)) { this.img = { slot: idx, data: "" }; this.reply(`ACK:IMG_BEGIN:${idx}`); }
+      const idx = Number(line.slice(10).split(":")[0]);
+      if (valid(idx)) { this.img = { slot: idx, second: line.endsWith(":B"), data: "" }; this.reply(`ACK:IMG_BEGIN:${idx}`); }
       return;
     }
     if (line.startsWith("IMG_DATA:")) {
@@ -220,16 +308,19 @@ export class MockTransport implements Transport {
     if (line.startsWith("IMG_END:")) {
       const idx = Number(line.slice(8));
       if (!this.img || this.img.slot !== idx) return;
-      const data = this.img.data;
+      const { data, second } = this.img;
       this.img = null;
       const bytes = Math.floor((data.length * 3) / 4);
-      if (bytes >= IMG_W * IMG_H * 2) { slots[idx].image = data; return this.reply(`ACK:IMG:${idx}:${bytes}`); }
+      if (bytes >= IMG_W * IMG_H * 2) {
+        if (second) slots[idx].image2 = data; else slots[idx].image = data;
+        return this.reply(`ACK:IMG:${idx}:${bytes}`);
+      }
       return this.reply(`ERR:IMG_SHORT:${bytes}:${IMG_W * IMG_H * 2}`);
     }
     if (line.startsWith("GET_IMG:")) {
-      const idx = Number(line.slice(8));
+      const idx = Number(line.slice(8).split(":")[0]);
       if (!valid(idx)) return;
-      const data = slots[idx].image;
+      const data = line.endsWith(":B") ? slots[idx].image2 : slots[idx].image;
       if (!data) return this.reply(`NO_IMG:${idx}`);
       const out = [`IMG:${idx}:${IMG_W * IMG_H * 2}`];
       for (let c = 0; c < data.length; c += 240) out.push(`IMGD:${data.slice(c, c + 240)}`);
@@ -237,26 +328,32 @@ export class MockTransport implements Transport {
       return this.reply(...out);
     }
     if (line.startsWith("CLR_IMG:")) {
-      const idx = Number(line.slice(8));
-      if (valid(idx)) { slots[idx].image = ""; this.reply(`ACK:CLR_IMG:${idx}`); }
+      const idx = Number(line.slice(8).split(":")[0]);
+      if (valid(idx)) {
+        if (line.endsWith(":B")) slots[idx].image2 = ""; else slots[idx].image = "";
+        this.reply(`ACK:CLR_IMG:${idx}`);
+      }
       return;
     }
     if (line.startsWith("SET_SEQ:")) {
-      const [idx, n] = line.slice(8).split(":").map(Number);
-      if (!valid(idx) || !(n >= 0 && n <= MAX_SEQ_STEPS)) return;
-      slots[idx].steps = [];
-      if (n === 0) slots[idx].type = "HID";
+      const [idx, n, v = 0] = line.slice(8).split(":").map(Number);
+      if (!valid(idx) || !(n >= 0 && n <= SIM_STEPS) || !variantOk(v)) return;
+      const a = slots[idx].acts[v];
+      a.steps = [];
+      a.blob = "";
+      if (n === 0 && a.type !== "CDC") a.type = "HID";
       return this.reply(`ACK:SET_SEQ:${idx}:${n}`);
     }
     if (line.startsWith("SEQ_STEP:")) {
-      const v = line.slice(9).split(":").map(Number);
-      if (!valid(v[0]) || !(v[1] >= 0 && v[1] < MAX_SEQ_STEPS)) return;
-      slots[v[0]].steps[v[1]] = { keycode: v[2], mods: v[3], delayMs: v[4], keyDown: v[5] !== 0 };
-      return this.reply(`ACK:SEQ_STEP:${v[0]}:${v[1]}`);
+      const f = line.slice(9).split(":").map(Number);
+      const v = f[6] ?? 0;
+      if (!valid(f[0]) || !(f[1] >= 0 && f[1] < SIM_STEPS) || !variantOk(v)) return;
+      slots[f[0]].acts[v].steps[f[1]] = { code: f[2], mods: f[3], delayMs: f[4], action: f[5] };
+      return this.reply(`ACK:SEQ_STEP:${f[0]}:${f[1]}`);
     }
     if (line.startsWith("SEQ_END:")) {
-      const idx = Number(line.slice(8));
-      if (valid(idx)) { slots[idx].type = "SEQ"; this.reply(`ACK:SEQ_END:${idx}`); }
+      const [idx, v = 0] = line.slice(8).split(":").map(Number);
+      if (valid(idx) && variantOk(v)) { slots[idx].acts[v].type = "SEQ"; this.reply(`ACK:SEQ_END:${idx}`); }
       return;
     }
     if (line.startsWith("SET_PAGE:")) {
@@ -266,11 +363,25 @@ export class MockTransport implements Transport {
     }
     if (line === "GET_CONFIG") {
       const out: string[] = counts.map((n, p) => `PAGE:${p}:COUNT:${n}`);
+      const data = (i: number, v: number, a: MockAct) => {
+        if (a.type === "SEQ" && a.steps.length) {
+          out.push(`SEQ:${i}:${a.steps.length}`);
+          a.steps.forEach((st, si) => out.push(`STEP:${i}:${si}:${st.code}:${st.mods}:${st.delayMs}:${st.action}${v ? `:${v}` : ""}`));
+        } else if (a.type === "TXT") out.push(`TEXT:${i}:${v}:${a.blob}`);
+        else if (a.type === "WEB") out.push(`WEB:${i}:${v}:${a.blob}`);
+      };
       slots.forEach((s, i) => {
-        out.push(`SLOT:${i}:${s.type}:${s.label}:${s.mods}:${s.keys.join(",")}:${s.event}:${s.image ? 1 : 0}`);
-        if (s.type === "SEQ" && s.steps.length) {
-          out.push(`SEQ:${i}:${s.steps.length}`);
-          s.steps.forEach((st, si) => out.push(`STEP:${i}:${si}:${st.keycode}:${st.mods}:${st.delayMs}:${st.keyDown ? 1 : 0}`));
+        const a = s.acts[0];
+        out.push(`SLOT:${i}:${a.type}:${s.label}:${a.mods}:${a.keys.join(",")}:${a.event}:${s.image ? 1 : 0}`);
+        data(i, 0, a);
+        if (s.flags || s.altMask > 1) {
+          out.push(`KEY:${i}:${s.flags}:${s.altMask}:${s.toggle ? 1 : 0}:${s.image2 ? 1 : 0}:${s.label2}`);
+          for (let v = 1; v < 4; v++) {
+            if (!(s.altMask & (1 << v))) continue;
+            const b = s.acts[v];
+            out.push(`ACT:${i}:${v}:${b.type}:${b.mods}:${b.keys.join(",")}:${b.event}`);
+            data(i, v, b);
+          }
         }
       });
       out.push("END_CONFIG");

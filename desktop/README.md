@@ -27,14 +27,18 @@ Releases are published on [GitHub](https://github.com/Iseroo/CtrlWright-Studio/r
 2. Click a key and change it. **Every change is saved to the pad straight away**; the bar at the top shows "Saving…" and then "All changes saved".
 3. **Undo / Redo** (the arrows, or Ctrl+Z / Ctrl+Y) step back and forth through the changes made since connecting. Undoing also updates the pad.
 4. **Profiles** live on the pad (four of them). Pick one in the bar at the top; the pencil renames it. Switching on the pad's own menu switches the app too.
-5. **PC actions** are kept on this computer: a key sends a name, the app starts a program, opens a file or website, or runs a command.
-6. **Pad & app**: where key presses go, forget Bluetooth pairings, **firmware update** (the newest release with one click, or choose a `firmware.bin`; the pad installs it and restarts, the app reconnects), backup to / restore from a file, a picture self-test, tray and autostart options.
-7. While connected, the app keeps the pad's clock right and tells it what Windows is playing (shown when the pad's top bar is set to "Now playing").
-8. **Lock** (under Pad & app): set, change or remove the pad's PIN (4 to 8 digits, 1 to 9), lock the pad, or unlock it. The app is never locked out: it can always unlock the pad. A key can also be set to **Lock pad**.
-9. **Lock with the PC** (on by default): when Windows locks (Windows + L, or after it has been idle), the pad locks; when Windows unlocks, the pad does too.
-10. **Volume**: the app reports the Windows volume to the pad, which shows it when you change the volume there.
+5. **More ways to press** (firmware 2.9): a key's editor has tabs for its double press, hold and, for a two-state key, its second state, each with its own action. New kinds: **Text** (any characters, emoji too) and **Web request** (sent by the pad over its own Wi-Fi). Sequences can be built step by step, with characters, and edited.
+6. **Pictures**: a file, an icon from the built-in library (Lucide, about 2,200 icons, searchable), a text or emoji, or a program's icon. A name with emoji is drawn into the key's picture by itself.
+7. **PC actions** are kept on this computer: a key sends a name, the app starts a program, opens a file or website, runs a command, switches the speakers, mutes the microphone, changes one program's volume, or sends a web request.
+8. **Pad & app**: where key presses go, forget Bluetooth pairings, **firmware update** (the newest release with one click, or choose a `firmware.bin`; the pad installs it and restarts, the app reconnects), **backup and sharing** (one profile or all of them in a file, restored into any of the pad's profiles), **Wi-Fi** for the pad, **automatic profiles** (rules on the program in front and its window title), a picture self-test, tray and autostart options.
+9. **Typing for the pad**: texts with characters a keyboard does not have are typed by the app (USB, app running).
+10. **Sleep with the PC** (on by default): the pad's screen turns off when Windows sleeps.
+11. While connected, the app keeps the pad's clock right and tells it what Windows is playing (shown when the pad's top bar is set to "Now playing").
+12. **Lock** (under Pad & app): set, change or remove the pad's PIN (4 to 8 digits, 1 to 9), lock the pad, or unlock it. The app is never locked out: it can always unlock the pad. A key can also be set to **Lock pad**.
+13. **Lock with the PC** (on by default): when Windows locks (Windows + L, or after it has been idle), the pad locks; when Windows unlocks, the pad does too.
+14. **Volume**: the app reports the Windows volume to the pad, which shows it when you change the volume there.
 
-Over Bluetooth there is no serial port, so only items 9 and 10 work without the cable: the app sends them through a vendor-defined report in the pad's Bluetooth HID descriptor (WebHID). The app has to be running and the pad paired with this PC. The title bar then says "Bluetooth only".
+Over Bluetooth there is no serial port, so only the PC's lock, sleep and volume, and automatic profiles, work without the cable: the app sends them through a vendor-defined report in the pad's Bluetooth HID descriptor (WebHID). The app has to be running and the pad paired with this PC. The title bar then says "Bluetooth only".
 
 
 ## Building it yourself
@@ -64,11 +68,14 @@ npm run dist
 | `electron/main.cjs` | window, tray, serial-port choice, running PC actions, now-playing feed, PC volume and lock state, updates |
 | `electron/media-watch.ps1` | asks Windows what is playing |
 | `electron/volume-watch.ps1` | reads the Windows master volume |
+| `electron/pc-helper.ps1` | types text for the pad, lists and switches speakers, mutes the microphone, changes a program's volume |
+| `electron/focus-watch.ps1` | reports the program in front (only while automatic profiles are on) |
 | `electron/preload.cjs` | the few functions the page may call in the main process |
 | `src/lib/protocol.ts` | the pad's serial protocol (same as `firmware/src/protocol.cpp`) |
 | `src/lib/transport.ts` | Web Serial port, and the simulated pad used in development |
 | `src/lib/blelink.ts` | the pad's Bluetooth data channel (WebHID) for volume and lock state |
 | `src/lib/firmware.ts` | checks a firmware file and computes its MD5 for the update |
 | `src/lib/model.ts`, `keys.ts` | profile data, key codes, image conversion, backup files |
+| `src/lib/pictures.ts` | key pictures from text, emoji, Lucide icons and program icons |
 | `src/App.tsx`, `src/components/` | the interface: connection, auto-save, undo/redo, profiles |
 | `build/make_icon.py` | regenerates the icon |

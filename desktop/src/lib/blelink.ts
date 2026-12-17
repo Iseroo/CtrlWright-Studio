@@ -1,6 +1,7 @@
 // The pad's Bluetooth data channel. Over Bluetooth there is no serial port, but the pad's HID descriptor has a
 // vendor-defined output report (usage page 0xFF60, report 3) that takes the same short commands as the serial
-// protocol. Only "SET_VOLUME:..." and "PC_LOCK:..." are accepted there (firmware/src/protocol.cpp).
+// protocol. Only the PC's state (SET_VOLUME, PC_LOCK, PC_SLEEP) and the profile and page (SET_PROFILE, SET_PAGE,
+// firmware 2.9) are accepted there (firmware/src/protocol.cpp).
 // Windows keeps the keyboard reports to itself; WebHID only sees this vendor collection.
 
 const USAGE_PAGE = 0xff60;
@@ -69,4 +70,6 @@ export class BleLink {
 
   setVolume(percent: number, muted: boolean) { return this.send(`SET_VOLUME:${Math.round(percent)}:${muted ? 1 : 0}`); }
   setPcLock(locked: boolean) { return this.send(`PC_LOCK:${locked ? 1 : 0}`); }
+  setPcSleep(asleep: boolean) { return this.send(`PC_SLEEP:${asleep ? 1 : 0}`); }
+  setProfile(index: number) { return this.send(`SET_PROFILE:${index}`); }
 }

@@ -4,6 +4,8 @@
 // Knob: turning does what "Knob turns" in the settings says (pages by default, or volume, or key selection),
 // a short press is the matching action (first page / mute / run the selected key), holding it opens the settings.
 // In the settings the keys navigate as well (1 back, 2 up, 8 down, 4 / 6 change a value, 5 OK; see menu.cpp).
+// Turning while the knob is held does a second job ("Press + turn" in the settings, volume by default).
+// Keys can have a double-press and a hold action (keys.cpp); toggle keys flip between two states.
 #include <Arduino.h>
 #include "app.h"
 #include "config.h"
@@ -19,6 +21,8 @@ int app::selected = -1;
 namespace
 {
     const uint16_t USAGE_VOL_UP = 0x00E9, USAGE_VOL_DOWN = 0x00EA, USAGE_MUTE = 0x00E2;
+    const uint16_t USAGE_NEXT = 0x00B5, USAGE_PREV = 0x00B6;
+    uint32_t settingsDirtyAt = 0;           // brightness changed with the knob: saved once it settles
 
     void tapConsumer(uint16_t usage)
     {
@@ -45,6 +49,8 @@ void app::switchPage(int page)
     if (page < 0 || page >= MAX_PAGES || store::pageSlotCount[page] == 0)
         return;
     bool changed = page != currentPage;
+    if (changed)
+        keys::cancel();
     currentPage = page;
     selected = settings::knobMode == settings::KNOB_SELECT ? 0 : -1;
     if (menu::open())
@@ -91,6 +97,7 @@ void app::goHome()
 
 void app::profileSwitched()
 {
+    keys::cancel();
     currentPage = 0;
     for (int page = 0; page < MAX_PAGES; page++)
     {
@@ -117,19 +124,42 @@ void app::select(int localIdx)
     ui::selectionChanged(old, selected);
 }
 
-void app::fire(int localIdx)
+void app::fire(int localIdx, int variant)
 {
     if (localIdx < 0 || localIdx >= slotCount())
         return;
     int page = currentPage;
     int gi = page * SLOTS_PER_PAGE + localIdx;
+    const MacroSlot &s = store::slots[gi];
+    if (!store::hasVariant(s, variant))
+        variant = V_TAP;
+    bool toggle = (s.flags & SLOT_TOGGLE) && variant == V_TAP;
+    bool wasOn = toggle && store::toggleOn(gi);
     ui::drawCell(localIdx, true);              // the tile lights up while the macro runs
-    bool sent = macro::run(gi);
+    bool sent = macro::run(gi, wasOn ? V_SECOND : variant);
+    if (toggle && sent)
+    {
+        store::setToggle(gi, !wasOn);
+        Serial.printf("TOGGLE:%d:%d\n", gi, wasOn ? 0 : 1);
+    }
     if (page == currentPage)
         ui::drawCell(localIdx);
     if (!sent)
         ui::message(tr(S_NOT_CONNECTED), ui::Tone::Bad, 2000);
-    Serial.printf("FIRED:%d\n", gi);
+    if (variant == V_TAP)
+        Serial.printf("FIRED:%d\n", gi);
+    else
+        Serial.printf("FIRED:%d:%d\n", gi, variant);
+}
+
+void app::redrawScreen()
+{
+    if (lock::locked())
+        lock::redraw();
+    else if (menu::open())
+        menu::redraw();
+    else
+        ui::drawAll();
 }
 
 void setup()
@@ -145,6 +175,51 @@ void setup()
     ui::message("v" FW_VERSION, ui::Tone::Normal, 3000);    // version first, then the clock takes over
     lock::begin();                                          // shows the lock screen if it was locked at power-off
     hid::begin();
+    wifi::begin();
+}
+
+namespace
+{
+    // Turning with the knob held down: the second job chosen in the settings.
+    void knobSecond(int turned)
+    {
+        int dir = turned > 0 ? 1 : -1;
+        switch (settings::knob2Mode)
+        {
+        case settings::K2_PAGES:
+            app::stepPage(dir);
+            break;
+        case settings::K2_VOLUME:
+            for (int i = 0; i < abs(turned) && i < 8; i++)
+                tapConsumer(turned > 0 ? USAGE_VOL_UP : USAGE_VOL_DOWN);
+            break;
+        case settings::K2_TRACKS:
+            tapConsumer(dir > 0 ? USAGE_NEXT : USAGE_PREV);
+            break;
+        case settings::K2_BRIGHT:
+        {
+            settings::brightness = (uint8_t)constrain((int)settings::brightness + dir * 10, 10, 100);
+            ui::applySettings();
+            char text[28];
+            snprintf(text, sizeof(text), tr(S_BRIGHT_FMT), settings::brightness);
+            ui::meter(text, settings::brightness, ui::Tone::Accent, 1500);
+            settingsDirtyAt = millis();
+            break;
+        }
+        case settings::K2_SELECT:
+        {
+            int count = app::slotCount();
+            if (count > 0)
+            {
+                int from = app::selected < 0 ? 0 : app::selected;
+                app::select(((from + turned) % count + count) % count);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
 }
 
 void loop()
@@ -158,24 +233,30 @@ void loop()
 
     input::poll();
     lock::tick();
+    wifi::tick();
+    if (settingsDirtyAt && millis() - settingsDirtyAt > 3000)
+    {
+        settingsDirtyAt = 0;
+        settings::save();
+    }
 
     uint8_t key;
     if (lock::locked())                 // only the PIN: keys are digits 1..9, turning deletes, a press enters
     {
         while (input::nextKeyPress(key))
         {
-            ui::activity();
-            lock::key(key + 1);
+            if (!ui::activity())
+                lock::key(key + 1);
         }
         if (input::encoderDelta() != 0)
         {
-            ui::activity();
-            lock::backspace();
+            if (!ui::activity())
+                lock::backspace();
         }
         if (input::buttonEvent() == input::Button::Click)
         {
-            ui::activity();
-            lock::submit();
+            if (!ui::activity())
+                lock::submit();
         }
         uint32_t pin = 0;
         if (hid::pairingPending(pin))   // nobody pairs a new device with a locked pad
@@ -187,7 +268,8 @@ void loop()
     }
     while (input::nextKeyPress(key))
     {
-        ui::activity();
+        if (ui::activity())                     // the screen was asleep: this press only wakes it
+            continue;
         if (menu::open())
         {
             uint32_t waiting = 0;
@@ -195,20 +277,24 @@ void loop()
                 menu::key(key);
             continue;
         }
-        if (key >= app::slotCount())
-            continue;
-        if (settings::knobMode == settings::KNOB_SELECT)
-            app::select(key);
-        app::fire(key);
+        keys::press(key);
     }
+    if (!menu::open())
+        keys::tick();
 
     int turned = input::encoderDelta();
+    if (turned != 0 && ui::activity())
+        turned = 0;
     if (turned != 0)
     {
-        ui::activity();
         if (menu::open())
         {
             menu::turn(turned);
+        }
+        else if (input::buttonHeld() && settings::knob2Mode != settings::K2_OFF)
+        {
+            input::buttonUsed();                // no click and no menu from this press
+            knobSecond(turned);
         }
         else if (settings::knobMode == settings::KNOB_PAGES)
         {
@@ -264,10 +350,12 @@ void loop()
         return;
     }
 
-    switch (input::buttonEvent())
+    input::Button button = input::buttonEvent();
+    if (button != input::Button::None && ui::activity())
+        button = input::Button::None;           // woke the screen
+    switch (button)
     {
     case input::Button::Click:
-        ui::activity();
         if (menu::open())
             menu::click();
         else if (settings::knobMode == settings::KNOB_PAGES)
@@ -278,11 +366,13 @@ void loop()
             app::fire(app::selected);
         break;
     case input::Button::Long:
-        ui::activity();
         if (menu::open())
             menu::close();
         else
+        {
+            keys::cancel();
             menu::show();
+        }
         break;
     default:
         break;

@@ -22,4 +22,13 @@ namespace input
 
     // True if any key or the button is currently held.
     bool anythingHeld();
+
+    // Debounced state of key 0..8 (for hold and double-press timing).
+    bool keyHeld(uint8_t index);
+
+    // The knob's button is down right now.
+    bool buttonHeld();
+
+    // The knob was turned while held: its release is not a click, and holding it no longer opens the menu.
+    void buttonUsed();
 }

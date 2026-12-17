@@ -20,14 +20,16 @@ namespace
     enum Screen : int
     {
         SC_MAIN, SC_PROFILE, SC_TOPBAR, SC_HOME, SC_OUTPUT, SC_KNOB, SC_BRIGHT, SC_DIM, SC_CLOCK, SC_LANGUAGE, SC_BLUETOOTH,
-        SC_LOCK, SC_AUTOLOCK, SC_KEYS, SC_ABOUT
+        SC_LOCK, SC_AUTOLOCK, SC_KEYS, SC_ABOUT, SC_HOLD, SC_DOUBLE, SC_KNOB2, SC_SLEEP, SC_SLEEP_STYLE, SC_UNICODE,
+        SC_WIFI
     };
     // main list, in this order; the last row is "Back"
-    const Screen MAIN_ITEMS[] = {SC_LOCK, SC_PROFILE, SC_TOPBAR, SC_HOME, SC_OUTPUT, SC_KNOB, SC_BRIGHT, SC_DIM, SC_AUTOLOCK, SC_CLOCK,
-                                 SC_LANGUAGE, SC_BLUETOOTH, SC_KEYS, SC_ABOUT};
+    const Screen MAIN_ITEMS[] = {SC_LOCK, SC_PROFILE, SC_TOPBAR, SC_HOME, SC_OUTPUT, SC_KNOB, SC_KNOB2, SC_HOLD, SC_DOUBLE,
+                                 SC_BRIGHT, SC_DIM, SC_SLEEP, SC_SLEEP_STYLE, SC_AUTOLOCK, SC_CLOCK, SC_LANGUAGE,
+                                 SC_BLUETOOTH, SC_WIFI, SC_UNICODE, SC_KEYS, SC_ABOUT};
     const int MAIN_COUNT = sizeof(MAIN_ITEMS) / sizeof(MAIN_ITEMS[0]);
 
-    const int MAX_ROWS = 16;
+    const int MAX_ROWS = 24;
     ui::MenuRow rows[MAX_ROWS];
     char text[MAX_ROWS][28];
     char valueText[MAX_ROWS][28];
@@ -43,6 +45,22 @@ namespace
 
     const StrId INFO_NAMES[] = {S_INFO_CLOCK, S_INFO_DATE, S_INFO_MEDIA, S_INFO_PROFILE, S_INFO_OFF};
     const StrId KNOB_NAMES[] = {S_KNOB_PAGES, S_KNOB_VOLUME, S_KNOB_SELECT};
+    const StrId KNOB2_NAMES[] = {S_OFF, S_KNOB_PAGES, S_KNOB_VOLUME, S_KNOB_SELECT, S_KNOB_TRACKS, S_BRIGHT};
+    const StrId SLEEP_STYLE_NAMES[] = {S_INFO_CLOCK, S_SLEEP_BLANK};
+
+    const char *unicodeName(int mode)
+    {
+        static const char *const OS[] = {nullptr, "Windows (Alt +)", "Linux (Ctrl+Shift+U)", "macOS (hex)"};
+        return mode == settings::UNI_APP ? tr(S_UNI_APP) : OS[constrain(mode, 1, 3)];
+    }
+
+    void minutesName(uint16_t minutes, char *out, size_t n)
+    {
+        if (minutes == 0)
+            snprintf(out, n, "%s", tr(S_NEVER));
+        else
+            snprintf(out, n, tr(S_MINUTES_FMT), minutes);
+    }
 
     const char *outputName(int mode)
     {
@@ -85,6 +103,13 @@ namespace
         case SC_AUTOLOCK: return S_AUTOLOCK;
         case SC_KEYS: return S_MENU_KEYS;
         case SC_ABOUT: return S_ABOUT;
+        case SC_HOLD: return S_HOLD_TIME;
+        case SC_DOUBLE: return S_DOUBLE_TIME;
+        case SC_KNOB2: return S_KNOB2;
+        case SC_SLEEP: return S_SLEEP;
+        case SC_SLEEP_STYLE: return S_SLEEP_SHOWS;
+        case SC_UNICODE: return S_UNICODE;
+        case SC_WIFI: return S_WIFI;
         default: return S_SETTINGS;
         }
     }
@@ -133,6 +158,20 @@ namespace
                 snprintf(out, n, "%s", tr(S_NOT_SET));
             break;
         case SC_ABOUT: snprintf(out, n, "v%s", FW_VERSION); break;
+        case SC_HOLD: snprintf(out, n, tr(S_MS_FMT), settings::holdMs(settings::holdIndex)); break;
+        case SC_DOUBLE: snprintf(out, n, tr(S_MS_FMT), settings::doubleMs(settings::doubleIndex)); break;
+        case SC_KNOB2: snprintf(out, n, "%s", tr(KNOB2_NAMES[settings::knob2Mode])); break;
+        case SC_SLEEP: minutesName(settings::sleepMinutes(settings::sleepIndex), out, n); break;
+        case SC_SLEEP_STYLE: snprintf(out, n, "%s", tr(SLEEP_STYLE_NAMES[settings::sleepStyle])); break;
+        case SC_UNICODE: snprintf(out, n, "%s", unicodeName(settings::unicodeMode)); break;
+        case SC_WIFI:
+            if (!wifi::configured())
+                snprintf(out, n, "%s", tr(S_WIFI_NOT_SET));
+            else if (!settings::wifiEnabled)
+                snprintf(out, n, "%s", tr(S_OFF));
+            else
+                snprintf(out, n, "%s", wifi::connected() ? wifi::ssid() : tr(S_WIFI_CONNECTING));
+            break;
         case SC_BLUETOOTH:
             snprintf(out, n, "%s", forgotten ? tr(S_DONE) : tr(settings::bleEnabled ? S_ON : S_OFF));
             break;
@@ -189,6 +228,18 @@ namespace
         else
             snprintf(buf, sizeof(buf), "%s", hid::usingBle() ? tr(S_BLUETOOTH) : tr(S_USB));
         add(tr(S_OUTPUT), buf);
+
+        if (!wifi::configured())
+            snprintf(buf, sizeof(buf), "%s", tr(S_WIFI_NOT_SET));
+        else if (!settings::wifiEnabled)
+            snprintf(buf, sizeof(buf), "%s", tr(S_OFF));
+        else if (wifi::connected())
+            snprintf(buf, sizeof(buf), "%s %d dBm", wifi::ssid(), wifi::rssi());
+        else
+            snprintf(buf, sizeof(buf), "%s", tr(S_WIFI_CONNECTING));
+        add(tr(S_WIFI), buf);
+        if (wifi::connected())
+            add(tr(S_IP), wifi::ip().c_str());
 
         snprintf(buf, sizeof(buf), "%.0f \xC2\xB0" "C", temperatureRead());
         add(tr(S_TEMP), buf);
@@ -285,6 +336,43 @@ namespace
             buildAbout();
             aboutDrawnMs = millis();
             break;
+        case SC_HOLD:
+            for (int i = 0; i < settings::HOLD_CHOICES; i++)
+            {
+                snprintf(buf, sizeof(buf), tr(S_MS_FMT), settings::holdMs(i));
+                add(buf, nullptr, i == settings::holdIndex);
+            }
+            break;
+        case SC_DOUBLE:
+            for (int i = 0; i < settings::DOUBLE_CHOICES; i++)
+            {
+                snprintf(buf, sizeof(buf), tr(S_MS_FMT), settings::doubleMs(i));
+                add(buf, nullptr, i == settings::doubleIndex);
+            }
+            break;
+        case SC_KNOB2:
+            for (int i = 0; i < settings::K2_COUNT; i++)
+                add(tr(KNOB2_NAMES[i]), nullptr, i == settings::knob2Mode);
+            break;
+        case SC_SLEEP:
+            for (int i = 0; i < settings::SLEEP_CHOICES; i++)
+            {
+                minutesName(settings::sleepMinutes(i), buf, sizeof(buf));
+                add(buf, nullptr, i == settings::sleepIndex);
+            }
+            break;
+        case SC_SLEEP_STYLE:
+            for (int i = 0; i < settings::SLEEP_STYLE_COUNT; i++)
+                add(tr(SLEEP_STYLE_NAMES[i]), nullptr, i == settings::sleepStyle);
+            break;
+        case SC_UNICODE:
+            for (int i = 0; i < settings::UNI_COUNT; i++)
+                add(unicodeName(i), nullptr, i == settings::unicodeMode);
+            break;
+        case SC_WIFI:
+            add(tr(S_ON), wifi::configured() ? wifi::ssid() : tr(S_WIFI_NOT_SET), settings::wifiEnabled);
+            add(tr(S_OFF), nullptr, !settings::wifiEnabled);
+            break;
         case SC_BLUETOOTH:
             add(tr(S_ON), nullptr, settings::bleEnabled);
             add(tr(S_OFF), nullptr, !settings::bleEnabled);
@@ -329,6 +417,13 @@ namespace
         case SC_DIM: return settings::dimIndex;
         case SC_LANGUAGE: return settings::language;
         case SC_AUTOLOCK: return settings::autoLockIndex;
+        case SC_HOLD: return settings::holdIndex;
+        case SC_DOUBLE: return settings::doubleIndex;
+        case SC_KNOB2: return settings::knob2Mode;
+        case SC_SLEEP: return settings::sleepIndex;
+        case SC_SLEEP_STYLE: return settings::sleepStyle;
+        case SC_UNICODE: return settings::unicodeMode;
+        case SC_WIFI: return settings::wifiEnabled ? 0 : 1;
         default: return 0;
         }
     }
@@ -365,6 +460,13 @@ namespace
         case SC_DIM: settings::dimIndex = (uint8_t)index; break;
         case SC_LANGUAGE: settings::language = (uint8_t)index; break;
         case SC_AUTOLOCK: settings::autoLockIndex = (uint8_t)index; break;
+        case SC_HOLD: settings::holdIndex = (uint8_t)index; break;
+        case SC_DOUBLE: settings::doubleIndex = (uint8_t)index; break;
+        case SC_KNOB2: settings::knob2Mode = (uint8_t)index; break;
+        case SC_SLEEP: settings::sleepIndex = (uint8_t)index; break;
+        case SC_SLEEP_STYLE: settings::sleepStyle = (uint8_t)index; break;
+        case SC_UNICODE: settings::unicodeMode = (uint8_t)index; break;
+        case SC_WIFI: wifi::setEnabled(index == 0); break;
         case SC_BLUETOOTH:
             if (index == 2)
             {
@@ -405,6 +507,13 @@ namespace
         case SC_BRIGHT: wraps = false; return settings::BRIGHT_CHOICES;
         case SC_DIM: wraps = false; return settings::DIM_CHOICES;
         case SC_AUTOLOCK: wraps = false; return lock::hasPin() ? settings::AUTOLOCK_CHOICES : 0;
+        case SC_HOLD: wraps = false; return settings::HOLD_CHOICES;
+        case SC_DOUBLE: wraps = false; return settings::DOUBLE_CHOICES;
+        case SC_SLEEP: wraps = false; return settings::SLEEP_CHOICES;
+        case SC_KNOB2: return settings::K2_COUNT;
+        case SC_SLEEP_STYLE: return settings::SLEEP_STYLE_COUNT;
+        case SC_UNICODE: return settings::UNI_COUNT;
+        case SC_WIFI: return 2;
         default: return 0;
         }
     }

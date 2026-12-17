@@ -2,15 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, Logo } from "./components/Icon";
 import { PadPreview } from "./components/PadPreview";
 import { ActionEditor, SlotEditor } from "./components/SlotEditor";
+import { AutoProfiles, ImportDialog, WifiCard, type ImportPlan } from "./components/DeviceCards";
 import {
-  defaultProfile, emptySlot, exportProfile, importProfile, LOCK_EVENT, MAX_PAGES, MAX_SLOTS, sameOnDevice, SLOTS_PER_PAGE,
-  type ActionMap, type PadProfile, type PcAction, type Profile, type Slot,
+  cloneProfile, defaultProfile, emptySlot, exportProfile, exportProfiles, importProfiles, LOCK_EVENT, MAX_PAGES, MAX_SLOTS,
+  OLD_MAX_SEQ_STEPS, sameOnDevice, SLOTS_PER_PAGE, VARIANTS, type ActionMap, type KeyAction, type PadProfile, type PcAction,
+  type Profile, type Slot,
 } from "./lib/model";
 import { isNewer, readFirmwareFile, type FirmwareFile } from "./lib/firmware";
 import { BleLink } from "./lib/blelink";
 import { DeviceClient, type DeviceInfo, type LockState, type OutputMode } from "./lib/protocol";
 import { MockTransport, WebSerialTransport, type Transport } from "./lib/transport";
-import type { AppSettings, AppUpdate, LatestFirmware, NativePort, PcVolume } from "./native";
+import type { AppSettings, AppUpdate, AutoRule, Foreground, LatestFirmware, NativePort, PcVolume } from "./native";
 
 type View = "keys" | "actions" | "device" | "activity";
 interface LogLine { time: string; kind: "tx" | "rx" | "note"; text: string }
@@ -39,6 +41,19 @@ const store = (key: string, value: unknown) => {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable: keep working in memory */ }
 };
 const clock = () => new Date().toLocaleTimeString([], { hour12: false });
+
+/** Every action of a key: its press, double press, hold and second state. */
+const actionsOf = (s: Slot): KeyAction[] => [s, ...VARIANTS.map((v) => s.alt[v]).filter((a): a is KeyAction => !!a)];
+
+/** The first rule that matches the program in front, or null. */
+function matchRule(rules: AutoRule[], fg: Foreground): AutoRule | null {
+  const program = fg.program.toLowerCase(), title = fg.title.toLowerCase();
+  return rules.find((r) => {
+    if (!r.program.trim() && !r.title.trim()) return false;
+    const p = r.program.trim().toLowerCase().replace(/\.exe$/, "");
+    return (!p || program.replace(/\.exe$/, "") === p) && (!r.title.trim() || title.includes(r.title.trim().toLowerCase()));
+  }) ?? null;
+}
 
 function normalise(p: Profile): Profile {
   const slots = Array.from({ length: MAX_SLOTS }, (_, i) => ({ ...emptySlot(), ...(p.slots?.[i] ?? {}) }));
@@ -81,6 +96,9 @@ export function App() {
   const [fwOffer, setFwOffer] = useState<LatestFirmware | null>(null);
   const [pinInput, setPinInput] = useState("");
   const [bleLinked, setBleLinked] = useState(false);
+  const [importPlan, setImportPlan] = useState<ImportPlan | null>(null);
+  const [backupBusy, setBackupBusy] = useState<string | null>(null);
+  const [foreground, setForeground] = useState<Foreground | null>(null);
 
   const client = useRef<DeviceClient | null>(null);
   const mock = useRef<MockTransport | null>(null);
@@ -103,6 +121,11 @@ export function App() {
   const portName = useRef("USB serial port");
   const trying = useRef(false);
   const userOff = useRef(false);
+  const settingsRef = useRef<AppSettings | null>(null);
+  settingsRef.current = settings;
+  const profileCache = useRef(new Map<number, Profile>());   // profiles read before, so switching back is quick
+  const activeRef = useRef(0);
+  const autoBusy = useRef(false);
 
   useEffect(() => store("actions", actions), [actions]);
 
@@ -199,7 +222,7 @@ export function App() {
   // ---------------------------------------------------------------- device
   const runPcAction = useCallback(async (name: string) => {
     const action = actionsRef.current[name];
-    if (!action || !action.target.trim()) {
+    if (!action || (!action.target.trim() && action.kind !== "mic-mute" && action.kind !== "audio-output")) {
       note("note", `The pad sent "${name}", but no PC action is set up for it.`);
       return;
     }
@@ -208,13 +231,27 @@ export function App() {
       return;
     }
     const r = await window.native.runAction(action);
-    note("note", r.ok ? `Ran PC action "${name}".` : `PC action "${name}" failed: ${r.error}`);
+    note("note", r.ok ? `Ran PC action "${name}".${r.message ? ` ${r.message}` : ""}` : `PC action "${name}" failed: ${r.error}`);
   }, [note]);
 
   /** Read the active profile (keys, sequences, pictures) and the profile list from the pad. */
-  const loadFromPad = useCallback(async (c: DeviceClient, name: string, info: DeviceInfo) => {
-    setConn({ state: "loading", done: 0, total: 0 });
-    const device = await c.readAll((done, total) => setConn({ state: "loading", done, total }));
+  const loadFromPad = useCallback(async (c: DeviceClient, name: string, info: DeviceInfo, quick = false) => {
+    const cached = profileCache.current.get(info.profile);
+    let device: Profile;
+    if (quick && cached) {
+      // a profile read before: its keys come from the pad, its pictures from the copy (only this app changes them)
+      device = await c.readConfig();
+      device.slots.forEach((s, i) => {
+        const was = cached.slots[i];
+        if (s.deviceHasImage && was.image) { s.image = was.image; s.deviceHasImage = false; }
+        if (s.deviceHasImage2 && was.image2) { s.image2 = was.image2; s.deviceHasImage2 = false; }
+      });
+      if (device.slots.some((s) => s.deviceHasImage || s.deviceHasImage2)) device = await c.readAll();
+    } else {
+      setConn({ state: "loading", done: 0, total: 0 });
+      device = await c.readAll((done, total) => setConn({ state: "loading", done, total }));
+    }
+    profileCache.current.set(info.profile, cloneProfile(device));
     const list = await c.listProfiles();
     known.current = device;
     setProfile(device);
@@ -226,6 +263,7 @@ export function App() {
     setSelected(0);
     setSync("synced");
     const active = list.find((p) => p.active)?.index ?? info.profile;
+    activeRef.current = active;
     setConn({ state: "on", name, info: { ...info, profile: active } });
   }, []);
 
@@ -250,6 +288,16 @@ export function App() {
       if (e.type === "fired") {
         setFlash(e.slot);
         setTimeout(() => setFlash((f) => (f === e.slot ? null : f)), 500);
+      } else if (e.type === "type") {
+        // characters the pad cannot type itself: emoji, other scripts, accents on any layout
+        if (window.native) void window.native.typeText(e.text);
+        else note("note", `The pad asked to type "${e.text}" (works in the desktop app).`);
+      } else if (e.type === "toggle") {
+        const flip = (p: Profile): Profile => ({ ...p, slots: p.slots.map((s, i) => (i === e.slot ? { ...s, toggleOn: e.on } : s)) });
+        setProfile(flip);
+        if (known.current) known.current = flip(known.current);
+      } else if (e.type === "web") {
+        note("note", e.status > 0 ? `The pad's web request (key ${(e.slot % 9) + 1}) answered ${e.status}.` : `The pad's web request (key ${(e.slot % 9) + 1}) failed.`);
       } else if (e.type === "event") {
         void runPcAction(e.name);
       } else if (e.type === "lock") {
@@ -257,12 +305,13 @@ export function App() {
         note("note", e.state === "none" ? "The pad was unlocked." : e.state === "pc" ? "The pad locked with the PC." : "The pad was locked.");
       } else if (e.type === "profile") {
         // someone picked another profile in the pad's own menu: show that one
-        void c.info().then((info) => loadFromPad(c, transport.name, info)).catch(fail);
+        void c.info().then((info) => loadFromPad(c, transport.name, info, true)).catch(fail);
       }
     };
     transport.onClose = () => {
       client.current = null;
       known.current = null;
+      profileCache.current.clear();
       setConn({ state: "off" });
       note("note", fwPhase.current === "restarting" ? "The pad is restarting with the new firmware." : "The pad was disconnected.");
     };
@@ -280,6 +329,7 @@ export function App() {
       void c.setTime();
       void c.setMedia(media.current);
       void sendPcState(c);
+      if (!info.keys2) note("note", "This firmware has no double press, hold, two-state keys, texts or Wi-Fi. Update it under Pad & app.");
     } catch (err) {
       await transport.close().catch(() => {});
       client.current = null;
@@ -338,6 +388,12 @@ export function App() {
       if (client.current) void client.current.setVolume(v.percent, v.muted);
       else void ble.current?.setVolume(v.percent, v.muted);
     });
+    native.onPcSleep((asleep) => {
+      if (settingsRef.current?.sleepWithPc === false) return;
+      if (client.current) void client.current.setPcSleep(asleep);
+      else void ble.current?.setPcSleep(asleep);
+    });
+    native.onForeground((fg) => setForeground(fg));
     native.onPcLock((locked) => {
       pcLocked.current = locked;
       if (!lockWithPc.current) return;
@@ -433,11 +489,29 @@ export function App() {
     try {
       await flush();                                   // nothing may be left behind in the profile we are leaving
       await c.setProfile(index);
-      await loadFromPad(c, conn.name, { ...conn.info, profile: index });
+      await loadFromPad(c, conn.name, { ...conn.info, profile: index }, true);
     } catch (err) {
       fail(err);
     }
   };
+  // automatic profiles: follow the program in front (the main process stays quiet while this window has focus)
+  useEffect(() => {
+    if (!foreground || !settings?.autoProfile) return;
+    const rule = matchRule(settings.autoRules ?? [], foreground);
+    const target = rule ? rule.profile : settings.autoFallback ?? -1;
+    if (target < 0) return;
+    if (client.current && conn.state === "on") {
+      if (target === activeRef.current || autoBusy.current || sending.current) return;
+      if (!padProfiles.some((p) => p.index === target)) return;
+      autoBusy.current = true;
+      note("note", `${foreground.program} is in front: switching the pad to ${padProfiles.find((p) => p.index === target)?.name ?? `profile ${target + 1}`}.`);
+      void switchProfile(target).finally(() => { autoBusy.current = false; });
+    } else if (!client.current && ble.current?.connected) {
+      void ble.current.setProfile(target);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [foreground, settings?.autoProfile, settings?.autoRules, settings?.autoFallback]);
+
   const renameProfile = async () => {
     const c = client.current;
     if (!c || renaming === null) return;
@@ -451,25 +525,101 @@ export function App() {
   };
 
   const fileInput = useRef<HTMLInputElement>(null);
-  const exportFile = () => {
-    const blob = new Blob([exportProfile(profile, actions)], { type: "application/json" });
+  const saveFile = (text: string, name: string) => {
+    const blob = new Blob([text], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `ctrlwright-${(padProfiles.find((p) => p.index === activeProfile)?.name ?? "profile").replace(/[^\w-]+/g, "_")}.json`;
+    a.download = `ctrlwright-${name.replace(/[^\w-]+/g, "_")}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
+  const profileName = (index: number) => padProfiles.find((p) => p.index === index)?.name ?? `Profile ${index + 1}`;
+  const usedActions = (list: Profile[]): ActionMap => {
+    const out: ActionMap = {};
+    for (const p of list) for (const s of p.slots) for (const a of actionsOf(s)) if (a.type === "CDC" && actions[a.event]) out[a.event] = actions[a.event];
+    return out;
+  };
+  const exportFile = () => saveFile(exportProfile(profile, usedActions([profile]), profileName(activeProfile)), profileName(activeProfile));
+
+  /** Read every profile from the pad (the pad shows each one briefly) and save them in one file. */
+  const exportAll = async () => {
+    const c = client.current;
+    if (!c || conn.state !== "on") return;
+    const start = activeProfile;
+    try {
+      await flush();
+      const list: { name: string; profile: Profile }[] = [];
+      for (const p of padProfiles) {
+        setBackupBusy(`Reading ${p.name}…`);
+        if (p.index === start) { list.push({ name: p.name, profile: profileRef.current }); continue; }
+        await c.setProfile(p.index);
+        const read = await c.readAll();
+        profileCache.current.set(p.index, cloneProfile(read));
+        list.push({ name: p.name, profile: read });
+      }
+      if (padProfiles.some((p) => p.index !== start)) await c.setProfile(start);
+      saveFile(exportProfiles(list, usedActions(list.map((l) => l.profile))), "all-profiles");
+      toast("ok", `Saved ${list.length} profiles.`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
   const importFile = async (file: File | undefined) => {
     if (!file) return;
     try {
-      const r = importProfile(await file.text());
-      edit(r.profile);
-      if (r.actions) setActions((a) => ({ ...a, ...r.actions }));
-      setPage(0);
-      setSelected(0);
-      toast("ok", `Restored ${file.name} into this profile.`);
+      const r = importProfiles(await file.text());
+      // one profile goes into the open one; several go into the pad's profiles in order
+      const targets = r.profiles.map((_, i) => (r.profiles.length === 1 ? activeProfile : padProfiles[i]?.index ?? -1));
+      setImportPlan({ fileName: file.name, entries: r.profiles, actions: r.actions, targets });
     } catch (err) {
       fail(err instanceof SyntaxError ? "That file is not a CtrlWright backup." : err);
+    }
+  };
+
+  const runImport = async (plan: ImportPlan) => {
+    const c = client.current;
+    if (!c || conn.state !== "on") return;
+    setImportPlan(null);
+    const start = activeProfile;
+    try {
+      await flush();
+      let count = 0;
+      for (let i = 0; i < plan.entries.length; i++) {
+        const target = plan.targets[i];
+        if (target < 0) continue;
+        const entry = plan.entries[i];
+        setBackupBusy(`Writing ${entry.name ?? `profile ${i + 1}`} into ${profileName(target)}…`);
+        if (target === start) {
+          edit(normalise(entry.profile));               // the open profile: an edit like any other, undo works
+        } else {
+          await c.setProfile(target);
+          const there = await c.readConfig();
+          await c.writeProfile(normalise(entry.profile), there);
+          profileCache.current.delete(target);
+          if (entry.name) await c.renameProfile(target, entry.name).catch(() => {});
+        }
+        count++;
+      }
+      if (plan.entries.some((_, i) => plan.targets[i] >= 0 && plan.targets[i] !== start)) {
+        await c.setProfile(start);
+        setPadProfiles(await c.listProfiles());
+      }
+      const nameHere = plan.entries.find((_, i) => plan.targets[i] === start)?.name;
+      if (nameHere) {
+        const name = await c.renameProfile(start, nameHere).catch(() => null);
+        if (name) setPadProfiles((list) => list.map((p) => (p.index === start ? { ...p, name } : p)));
+      }
+      if (plan.actions) setActions((a) => ({ ...a, ...plan.actions }));
+      setPage(0);
+      setSelected(0);
+      toast("ok", `Restored ${count} profile${count === 1 ? "" : "s"} from ${plan.fileName}.`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBackupBusy(null);
     }
   };
 
@@ -582,7 +732,7 @@ export function App() {
     } catch (err) { fail(err); }
   };
 
-  const updateSettings = async (patch: Partial<AppSettings>) => {
+  const updateSettings: (patch: Partial<AppSettings>) => Promise<void> = async (patch) => {
     if (!window.native || !settings) return;
     setSettings(await window.native.setSettings({ ...settings, ...patch }));
   };
@@ -590,11 +740,13 @@ export function App() {
   // every action name used by a key, plus any that already has a definition
   const actionNames = useMemo(() => {
     const names = new Set<string>(Object.keys(actions));
-    profile.slots.forEach((s) => { if (s.type === "CDC" && s.event && !s.event.startsWith("PAGE:") && s.event !== LOCK_EVENT) names.add(s.event); });
+    profile.slots.forEach((s) => actionsOf(s).forEach((a) => {
+      if (a.type === "CDC" && a.event && !a.event.startsWith("PAGE:") && a.event !== LOCK_EVENT) names.add(a.event);
+    }));
     return [...names].sort();
   }, [actions, profile]);
   const usedBy = (name: string) =>
-    profile.slots.map((s, i) => (s.type === "CDC" && s.event === name ? `page ${Math.floor(i / 9) + 1} key ${(i % 9) + 1}` : "")).filter(Boolean);
+    profile.slots.map((s, i) => (actionsOf(s).some((a) => a.type === "CDC" && a.event === name) ? `page ${Math.floor(i / 9) + 1} key ${(i % 9) + 1}` : "")).filter(Boolean);
 
   const info = conn.state === "on" ? conn.info : null;
   const legacy = info?.firmware === "legacy";
@@ -713,7 +865,12 @@ export function App() {
                   usb={info ? info.usb : true} ble={info ? info.ble : false} onSelect={setSelected} />
 
                 {SIMULATE && connected && (
-                  <button type="button" className="btn ghost" onClick={() => mock.current?.simulatePress(selected)}><Icon name="play" size={14} />Press key {selected + 1} on the simulated pad</button>
+                  <div className="row wrap">
+                    <button type="button" className="btn ghost" onClick={() => mock.current?.simulatePress(selected)}><Icon name="play" size={14} />Press key {selected + 1}</button>
+                    <button type="button" className="btn ghost" onClick={() => mock.current?.simulatePress(selected, 1)}>Double</button>
+                    <button type="button" className="btn ghost" onClick={() => mock.current?.simulatePress(selected, 2)}>Hold</button>
+                    <span className="muted">simulated pad</span>
+                  </div>
                 )}
               </section>
 
@@ -721,6 +878,7 @@ export function App() {
                 key={`${activeProfile}-${gi}`}
                 slot={profile.slots[gi]} index={selected} page={page} active={selected < profile.pageCounts[page]}
                 pageCounts={profile.pageCounts} actions={actions}
+                keys2={info?.keys2 ?? false} maxSteps={info?.maxSteps ?? OLD_MAX_SEQ_STEPS}
                 onChange={(s) => setSlot(gi, s)}
                 onActionChange={setAction}
                 onActivate={() => setCount(page, selected + 1)}
@@ -895,11 +1053,15 @@ export function App() {
               )}
             </div>
             <div className="card">
-              <h2>Backup</h2>
-              <p className="help">Profiles live on the pad. A backup file holds the profile that is open now, with its pictures and your PC actions.</p>
+              <h2>Backup and sharing</h2>
+              <p className="help">
+                Profiles live on the pad. A file holds keys, pictures, the profile's name and the PC actions its keys use, so it can be
+                shared or moved to another pad. Restoring lets you choose which of the pad's profiles each one goes into.
+              </p>
               <div className="row wrap">
-                <button type="button" className="btn" disabled={!connected} onClick={exportFile}><Icon name="save" size={15} />Save backup file…</button>
-                <button type="button" className="btn" disabled={!connected} onClick={() => fileInput.current?.click()}><Icon name="open" size={15} />Restore from file…</button>
+                <button type="button" className="btn" disabled={!connected || !!backupBusy} onClick={exportFile}><Icon name="save" size={15} />Save this profile…</button>
+                <button type="button" className="btn" disabled={!connected || !!backupBusy || padProfiles.length < 2} onClick={() => void exportAll()}><Icon name="save" size={15} />Save all profiles…</button>
+                <button type="button" className="btn" disabled={!connected || !!backupBusy} onClick={() => fileInput.current?.click()}><Icon name="open" size={15} />Restore from file…</button>
                 <button type="button" className="btn ghost" disabled={!connected}
                   onClick={() => { edit(normalise(defaultProfile())); toast("info", "This profile is back to the default keys. Undo brings the old ones back."); }}>
                   Reset this profile to defaults
@@ -907,7 +1069,10 @@ export function App() {
                 <input ref={fileInput} type="file" accept=".json,application/json" hidden
                   onChange={(e) => { void importFile(e.target.files?.[0]); e.target.value = ""; }} />
               </div>
+              {backupBusy && <p className="help"><Icon name="spinner" size={14} className="spin" /> {backupBusy}</p>}
             </div>
+            <WifiCard client={connected ? client.current : null} info={info} onError={fail} onDone={(m) => toast("ok", m)} />
+            <AutoProfiles settings={settings} profiles={padProfiles} foreground={foreground} onChange={updateSettings} />
             <div className="card">
               <h2>Picture test</h2>
               <p className="help">Draws colour bars on key 1 of the page shown in the Keys view, made by the pad itself. If the bars appear, the screen and storage work.</p>
@@ -924,6 +1089,10 @@ export function App() {
                   <label className="check">
                     <input type="checkbox" checked={settings.startWithWindows} onChange={(e) => updateSettings({ startWithWindows: e.target.checked })} />
                     Start with Windows (installed version only)
+                  </label>
+                  <label className="check">
+                    <input type="checkbox" checked={settings.sleepWithPc !== false} onChange={(e) => updateSettings({ sleepWithPc: e.target.checked })} />
+                    Turn the pad's screen off when this PC sleeps or turns its screen off, and on again when it wakes (firmware 2.9)
                   </label>
                   <label className="check">
                     <input type="checkbox" checked={settings.checkUpdates} onChange={(e) => updateSettings({ checkUpdates: e.target.checked })} />
@@ -969,6 +1138,11 @@ export function App() {
             <p className="help">Keep the pad plugged in.</p>
           </div>
         </div>
+      )}
+
+      {importPlan && (
+        <ImportDialog plan={importPlan} profiles={padProfiles} onChange={setImportPlan}
+          onCancel={() => setImportPlan(null)} onConfirm={() => void runImport(importPlan)} />
       )}
 
       {ports && (

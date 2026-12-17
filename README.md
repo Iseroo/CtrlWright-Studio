@@ -18,15 +18,24 @@ A DIY macro keyboard with nine mechanical keys, a 1.3" colour screen and a push-
 - **A key can be:**
   - a shortcut such as Ctrl+C (up to 6 keys);
   - a media key (volume, play/pause, mute, next track);
-  - a recorded sequence of key presses with delays;
+  - a **text** to type, in any language and with emoji;
+  - a sequence of key presses and characters with delays (recorded or built step by step, up to 64 steps);
   - a jump to another page;
-  - a **PC action**: the desktop app starts a program, opens a file or website, or runs a command.
+  - a **web request** the pad sends itself over Wi-Fi, with no PC (smart lights, Home Assistant, webhooks);
+  - a **PC action**: the desktop app starts a program, opens a file or website, runs a command, switches the speakers,
+    mutes the microphone, changes one program's volume, or sends a web request.
+- **Double press, hold and two-state keys:** a key can do something else when pressed twice or held, and a two-state
+  key (on / off) switches between two names, pictures and actions with each press.
 - **Screen (240 × 240):** the nine keys as tiles with a name or a picture. The top bar shows the clock, the date, what the PC is playing, or the profile name.
-- **Knob:** turning changes the page (or the volume, or the selected key), pressing goes to the home page, and holding opens the settings menu. In the menu the keys work as arrows (2 4 6 8), OK (5) and back (1).
+- **Knob:** turning changes the page (or the volume, or the selected key), pressing goes to the home page, and holding opens the settings menu. Turning while pressing does a second job (volume, pages, tracks, brightness or key selection). In the menu the keys work as arrows (2 4 6 8), OK (5) and back (1).
+- **Screen sleep:** after a set idle time the screen turns off or shows a dimmed clock, and it sleeps with the PC.
 - **USB and Bluetooth LE:** plugged in, keys go over USB; on a charger or power bank, over Bluetooth. Bluetooth pairing is confirmed on the pad.
 - **Lock:** a 4 to 8 digit PIN, typed on the keys. Lock it from the menu, with a key, from the app, or after a set idle time. The app can always unlock it.
 - **Locks with the PC:** when Windows locks, the pad locks; when Windows unlocks, so does the pad (USB, or Bluetooth with the app running).
 - **Volume on screen:** when a key or the knob changes the volume, the pad shows the PC's level.
+- **Automatic profiles:** the app switches the pad's profile to match the program in front.
+- **Icon library and sharing:** pictures from about 2,200 icons, text or emoji, or a program's own icon. Profiles can be saved
+  to a file, all at once, and restored into any of the pad's profiles.
 - **Updates from GitHub releases:** the installed app updates itself, and offers new firmware to the pad when it connects (no buttons to press on the pad). If a firmware update fails, the pad goes back to the previous firmware by itself.
 - **Menu languages:** English, Magyar, Deutsch, Español, Français.
 
@@ -126,7 +135,9 @@ All the parts can be wired up on a breadboard before the PCB exists. [docs/BREAD
 ## Known limits
 
 - PC actions only work over the USB cable, not over Bluetooth.
-- Shortcut key codes assume a US keyboard layout on the computer.
+- Shortcut key codes assume a US keyboard layout on the computer. Texts with emoji or other characters a keyboard does
+  not have are typed by the app over USB; without it the pad uses an input method chosen in its menu (see the firmware README).
+- Wi-Fi is 2.4 GHz only, and the pad does not check HTTPS certificates.
 - The pad has no battery-backed clock: the app sets the time when it connects.
 - The desktop app is for Windows only.
 

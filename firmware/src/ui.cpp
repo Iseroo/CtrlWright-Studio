@@ -59,6 +59,9 @@ namespace
     uint32_t lastStatusCheck = 0;
     int shownStatus = -1;
     bool overlay = false;                       // the settings menu covers the screen
+    bool asleep = false;                        // screen sleeping (clock or black); the next input only wakes it
+    uint32_t sleepDrawnMin = 0xFFFFFFFF;        // minute the sleep clock was last drawn
+    int titleMeter = -1;                        // 0..100: a level bar under the top-bar message, -1 none
 
     char titleText[128] = "";
     uint16_t titleColor = 0;
@@ -244,16 +247,59 @@ namespace
         }
     }
 
-    uint16_t kindColor(const MacroSlot &s)
+    uint16_t kindColor(const KeyAction &a)
     {
-        if (s.type == MACRO_SEQ)
+        if (a.type == MACRO_SEQ)
             return C_PINK;
-        if (s.type == MACRO_CDC)
-            return strncmp(s.cdcEvent, "PAGE:", 5) == 0 ? C_ACCENT : C_AMBER;
-        for (uint8_t k : s.hidKeys)
+        if (a.type == MACRO_TEXT)
+            return C_TEXT;
+        if (a.type == MACRO_WEB)
+            return C_RED;
+        if (a.type == MACRO_CDC)
+            return strncmp(a.cdcEvent, "PAGE:", 5) == 0 ? C_ACCENT : C_AMBER;
+        for (uint8_t k : a.hidKeys)
             if (k >= 0xF0)
                 return C_GREEN;                      // media key
         return C_BLUE;
+    }
+
+    // Every character of `text` is in the pad's font. A name with emoji (or other scripts) is drawn by the app
+    // into the key's picture instead, so the pad then shows the picture alone.
+    bool fontHasAll(const char *text)
+    {
+        uint16_t i = 0, len = (uint16_t)strlen(text);
+        while (i < len)
+        {
+            if ((uint8_t)text[i] >= 0xF0)           // outside the Basic Multilingual Plane: emoji
+                return false;
+            uint16_t code = tft.decodeUTF8((uint8_t *)text, &i, len - i);
+            uint16_t glyph = 0;
+            if (code > 0x20 && !tft.getUnicodeIndex(code, &glyph))
+                return false;
+        }
+        return true;
+    }
+
+    // small marks in the top-right corner: two dots = double press, a bar = hold; top-left: toggle state
+    void drawBadges(const MacroSlot &s, int gi, int x, int y, uint16_t bg)
+    {
+        int bx = x + CARD_W - 9;
+        if (store::hasVariant(s, V_HOLD))
+        {
+            tft.fillSmoothRoundRect(bx - 5, y + 6, 8, 3, 1, C_AMBER, bg);
+            bx -= 12;
+        }
+        if (store::hasVariant(s, V_DOUBLE))
+        {
+            tft.fillSmoothCircle(bx - 3, y + 7, 2, C_PINK, bg);
+            tft.fillSmoothCircle(bx + 2, y + 7, 2, C_PINK, bg);
+        }
+        if (s.flags & SLOT_TOGGLE)
+        {
+            bool on = store::toggleOn(gi);
+            tft.fillSmoothRoundRect(x + 5, y + 4, 14, 7, 3, on ? C_GREEN : C_DIM, bg);
+            tft.fillSmoothCircle(on ? x + 15 : x + 8, y + 7, 2, TFT_WHITE, on ? C_GREEN : C_DIM);
+        }
     }
 
     // ---- info text in the middle of the top bar
@@ -279,11 +325,19 @@ namespace
             titleSpr.drawString(titleText, -titleOffset, TITLE_H / 2 + 1);
             titleSpr.drawString(titleText, -titleOffset + titleWidth + SCROLL_GAP, TITLE_H / 2 + 1);
         }
+        if (titleMeter >= 0)                        // level bar along the bottom of the message
+        {
+            titleSpr.fillRoundRect(8, TITLE_H - 4, TITLE_W - 16, 4, 2, C_DIM);
+            int w = (TITLE_W - 16) * titleMeter / 100;
+            if (w > 0)
+                titleSpr.fillRoundRect(8, TITLE_H - 4, max(4, w), 4, 2, titleColor);
+        }
         titleSpr.pushSprite(TITLE_X0, 2);
     }
 
-    void setTitle(const char *text, uint16_t color)
+    void setTitle(const char *text, uint16_t color, int meter = -1)
     {
+        titleMeter = meter;
         strncpy(titleText, text, sizeof(titleText) - 1);
         titleText[sizeof(titleText) - 1] = '\0';
         titleColor = color;
@@ -416,12 +470,12 @@ namespace
         }
     }
 
-    bool drawImage(int globalIdx, int x, int y)
+    bool drawImage(int globalIdx, int x, int y, bool second)
     {
         uint16_t *buf = (uint16_t *)malloc(IMG_BYTES);
         if (!buf)
             return false;
-        bool ok = store::readImage(globalIdx, (uint8_t *)buf, IMG_BYTES);
+        bool ok = store::readImage(globalIdx, (uint8_t *)buf, IMG_BYTES, second);
         if (ok)
         {
             // The file holds RGB565 high byte first, which is the order the display takes on the wire,
@@ -467,6 +521,8 @@ void ui::applySettings()
 
 void ui::drawAll()
 {
+    if (asleep)
+        return;                                 // drawn when the screen wakes
     overlay = false;
     menuTitle = nullptr;
     menuCount = -1;
@@ -493,10 +549,14 @@ void ui::drawGrid()
 
 void ui::drawCell(int localIdx, bool pressed)
 {
-    if (overlay || localIdx < 0 || localIdx >= app::slotCount())
+    if (overlay || asleep || localIdx < 0 || localIdx >= app::slotCount())
         return;
     int gi = app::currentPage * SLOTS_PER_PAGE + localIdx;
     const MacroSlot &s = store::slots[gi];
+    bool second = (s.flags & SLOT_TOGGLE) && store::toggleOn(gi);       // a toggle key in its second state
+    const char *label = second ? s.label2 : s.label;
+    bool hasPicture = second ? s.hasImage2 : s.hasImage;
+    const KeyAction &shownAction = s.act[second ? V_SECOND : V_TAP];
     int x = (localIdx % 3) * CELL_W + 1;
     int y = GRID_Y + (localIdx / 3) * CELL_H + 1;
     bool sel = localIdx == app::selected;
@@ -511,26 +571,30 @@ void ui::drawCell(int localIdx, bool pressed)
     uint16_t fg = pressed || sel ? TFT_WHITE : C_TEXT;
     const int textX = x + 5, textW = CARD_W - 10;
 
-    bool hasLabel = s.label[0] != '\0';
+    // a name the font cannot draw (emoji) is already in the picture: show the picture alone
+    bool hasLabel = label[0] != '\0' && !(hasPicture && !fontHasAll(label));
     int imgY = hasLabel ? y + 1 : y + (CARD_H - IMG_H) / 2;
-    if (s.hasImage && drawImage(gi, x + 1, imgY))
+    if (hasPicture && drawImage(gi, x + 1, imgY, second))
     {
         if (hasLabel)
         {
             maskTopCorners(x, y, CARD_W, CARD_R);
             // a 15 px box (rows y+49..y+63): the moving text never covers the ring at the bottom of the tile
-            drawText(ID_TILE + localIdx, s.label, textX, textW, x + CARD_W / 2, y + 56, MC_DATUM, fg, fill, 15);
+            drawText(ID_TILE + localIdx, label, textX, textW, x + CARD_W / 2, y + 56, MC_DATUM, fg, fill, 15);
         }
         else
             dropScrollers(ID_TILE + localIdx, ID_TILE + localIdx);
         // put the ring back over the picture's edges
         tft.drawSmoothRoundRect(x, y, CARD_R, CARD_R - t, CARD_W, CARD_H, ring, C_BG);
+        drawBadges(s, gi, x, imgY > y + 1 ? y : imgY, C_BG);
         return;
     }
 
     // no picture: a small dot in the colour of the key's type, and the name
-    tft.fillSmoothCircle(x + 12, y + 13, 3, pressed ? TFT_WHITE : kindColor(s), fill);
-    drawText(ID_TILE + localIdx, hasLabel ? s.label : "-", textX, textW, x + CARD_W / 2, y + CARD_H / 2 + 4, MC_DATUM, fg, fill);
+    if (!(s.flags & SLOT_TOGGLE))
+        tft.fillSmoothCircle(x + 12, y + 13, 3, pressed ? TFT_WHITE : kindColor(shownAction), fill);
+    drawBadges(s, gi, x, y, fill);
+    drawText(ID_TILE + localIdx, hasLabel ? label : "-", textX, textW, x + CARD_W / 2, y + CARD_H / 2 + 4, MC_DATUM, fg, fill);
 }
 
 void ui::selectionChanged(int oldIdx, int newIdx)
@@ -541,21 +605,110 @@ void ui::selectionChanged(int oldIdx, int newIdx)
 
 void ui::message(const char *text, Tone tone, uint32_t ms)
 {
-    if (overlay)
+    meter(text, -1, tone, ms);
+}
+
+void ui::meter(const char *text, int percent, Tone tone, uint32_t ms)
+{
+    if (overlay || asleep)
         return;
-    setTitle(text, tone == Tone::Bad ? C_RED : (tone == Tone::Accent ? C_ACCENT : C_TEXT));
+    setTitle(text, tone == Tone::Bad ? C_RED : (tone == Tone::Accent ? C_ACCENT : C_TEXT),
+             percent < 0 ? -1 : constrain(percent, 0, 100));
     msgUntil = millis() + ms;
     msgShown = true;
 }
 
-void ui::activity()
+bool ui::activity()
 {
     lastActivity = millis();
+    if (asleep)
+    {
+        wake();
+        return true;
+    }
     if (dimmed)
     {
         dimmed = false;
         backlight(settings::brightness);
     }
+    return false;
+}
+
+bool ui::sleeping()
+{
+    return asleep;
+}
+
+// ---------------------------------------------------------------- sleep
+namespace
+{
+    void drawSleepClock()
+    {
+        int h = 0, m = 0;
+        bool known = wallclock::valid();
+        if (known)
+            wallclock::get(h, m);
+        uint32_t minute = millis() / 60000UL;
+        sleepDrawnMin = known ? (uint32_t)(h * 60 + m) : minute;
+        tft.fillScreen(TFT_BLACK);
+        // the clock wanders a little every minute so nothing stays in one place for hours
+        int dx = (int)(sleepDrawnMin % 7) * 6 - 18, dy = (int)(sleepDrawnMin % 5) * 8 - 16;
+        char buf[8];
+        if (known)
+            snprintf(buf, sizeof(buf), "%02d:%02d", h, m);
+        else
+            snprintf(buf, sizeof(buf), "--:--");
+        tft.unloadFont();                       // the large seven-segment font is a built-in bitmap font
+        tft.setTextFont(7);
+        tft.setTextSize(1);
+        tft.setTextDatum(MC_DATUM);
+        tft.setTextColor(C_MUTED, TFT_BLACK);
+        tft.drawString(buf, 120 + dx, 108 + dy);
+        tft.loadFont(UiFont15);
+        if (known)
+        {
+            int y = 0, mo = 0, d = 0;
+            wallclock::getDate(y, mo, d);
+            char date[16];
+            snprintf(date, sizeof(date), "%04d-%02d-%02d", y, mo, d);
+            tft.setTextColor(C_DIM, TFT_BLACK);
+            tft.drawString(date, 120 + dx, 150 + dy);
+        }
+    }
+}
+
+void ui::sleep()
+{
+    if (asleep)
+        return;
+    asleep = true;
+    dimmed = false;
+    msgShown = false;
+    dropScrollers(0, 1000);
+    menuTitle = nullptr;
+    menuCount = -1;
+    if (settings::sleepStyle == settings::SLEEP_BLANK)
+    {
+        tft.fillScreen(TFT_BLACK);
+        backlight(0);
+    }
+    else
+    {
+        backlight(min<int>(BACKLIGHT_DIM_PCT * 2, settings::brightness));
+        drawSleepClock();
+    }
+}
+
+void ui::wake()
+{
+    if (!asleep)
+        return;
+    asleep = false;
+    overlay = false;
+    lastActivity = millis();
+    backlight(settings::brightness);
+    tft.fillScreen(C_BG);
+    app::redrawScreen();
 }
 
 void ui::tick()
@@ -564,10 +717,11 @@ void ui::tick()
     if (msgShown && (int32_t)(now - msgUntil) >= 0)
     {
         msgShown = false;
-        if (!overlay)
+        titleMeter = -1;
+        if (!overlay && !asleep)
             refreshIdleTitle(true);
     }
-    if (now - lastStatusCheck >= 250)
+    if (now - lastStatusCheck >= 250 && !asleep)
     {
         lastStatusCheck = now;
         if (!overlay)
@@ -579,7 +733,7 @@ void ui::tick()
         }
     }
     // text wider than its space scrolls round while the pad is in use, and stops at its start when it is not
-    if (!overlay && titleWidth > TITLE_W)
+    if (!overlay && !asleep && titleWidth > TITLE_W)
     {
         bool wanted = scrollWanted(titleSince, now);
         if (!titleMoving)
@@ -609,7 +763,27 @@ void ui::tick()
             renderTitle();
         }
     }
+    if (asleep)
+    {
+        if (settings::sleepStyle != settings::SLEEP_BLANK)
+        {
+            int h = 0, m = 0;
+            bool known = wallclock::valid();
+            if (known)
+                wallclock::get(h, m);
+            uint32_t minute = known ? (uint32_t)(h * 60 + m) : millis() / 60000UL;
+            if (minute != sleepDrawnMin)
+                drawSleepClock();
+        }
+        return;
+    }
     tickScrollers(now);
+    uint32_t sleepAfter = settings::sleepAfterMs();
+    if (sleepAfter && now - lastActivity >= sleepAfter && !fwupdate::active())
+    {
+        sleep();
+        return;
+    }
     uint32_t dimAfter = settings::dimAfterMs();
     if (!dimmed && dimAfter && now - lastActivity >= dimAfter)
     {
@@ -621,6 +795,8 @@ void ui::tick()
 // ---------------------------------------------------------------- settings menu
 void ui::menuList(const char *title, const MenuRow *rows, int count, int selected, bool editing)
 {
+    if (asleep)
+        return;
     bool fresh = !overlay || title != menuTitle || count != menuCount;
     overlay = true;
     msgShown = false;
@@ -698,6 +874,8 @@ void ui::menuList(const char *title, const MenuRow *rows, int count, int selecte
 
 void ui::modal(const char *title, const char *big, const char *hint)
 {
+    if (asleep)
+        wake();
     overlay = true;
     msgShown = false;
     menuTitle = nullptr;
@@ -715,6 +893,8 @@ void ui::modal(const char *title, const char *big, const char *hint)
 // ---------------------------------------------------------------- lock screen
 void ui::lockScreen(const char *title, int entered, const char *status, bool statusBad, bool showKeys)
 {
+    if (asleep)
+        return;                                 // drawn again when the screen wakes
     overlay = true;
     msgShown = false;
     menuTitle = nullptr;

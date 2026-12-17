@@ -14,6 +14,32 @@ export interface AppSettings {
   checkUpdates: boolean;
   /** Lock the pad while the PC is locked (and unlock it with the PC). */
   lockWithPc: boolean;
+  /** Turn the pad's screen off while the PC sleeps or its screen is off. */
+  sleepWithPc: boolean;
+  /** Switch the pad's profile to follow the program in front. */
+  autoProfile: boolean;
+  autoRules: AutoRule[];
+  /** Profile to use when no rule matches (-1 = leave it as it is). */
+  autoFallback: number;
+}
+
+/** "When this program (and/or a window whose title contains this) is in front, use this profile." First match wins. */
+export interface AutoRule {
+  program: string;        // file name, e.g. "code.exe" ("" = any)
+  title: string;          // part of the window title ("" = any)
+  profile: number;
+}
+
+/** The program in front (its file name and window title). */
+export interface Foreground {
+  program: string;
+  title: string;
+}
+
+export interface AudioOutput {
+  id: string;
+  name: string;
+  isDefault: boolean;
 }
 
 /** The PC's master volume. */
@@ -48,7 +74,7 @@ export interface NativeApi {
   onVolume(cb: (v: PcVolume) => void): void;
   /** Called with whether the PC is locked, now and on every change. */
   onPcLock(cb: (locked: boolean) => void): void;
-  runAction(action: PcAction): Promise<{ ok: boolean; error?: string }>;
+  runAction(action: PcAction): Promise<{ ok: boolean; error?: string; message?: string }>;
   pickFile(): Promise<string | null>;
   getSettings(): Promise<AppSettings>;
   setSettings(patch: AppSettings): Promise<AppSettings>;
@@ -62,6 +88,15 @@ export interface NativeApi {
   /** The firmware in the latest GitHub release, or null (offline, none published, or update checks off). */
   latestFirmware(): Promise<LatestFirmware | null>;
   downloadFirmware(url: string): Promise<Uint8Array<ArrayBuffer>>;
+  /** Type text into the program in front, any characters (emoji too), whatever the keyboard layout. */
+  typeText(text: string): Promise<void>;
+  audioOutputs(): Promise<AudioOutput[]>;
+  /** The icon Windows shows for a file or program, as a PNG data URL. */
+  programIcon(path: string): Promise<string | null>;
+  /** Called when the PC goes to sleep or its screen turns off (true), and when it wakes (false). */
+  onPcSleep(cb: (asleep: boolean) => void): void;
+  /** Called with the program in front whenever it changes (only while automatic profile switching is on). */
+  onForeground(cb: (fg: Foreground) => void): void;
 }
 
 declare global {

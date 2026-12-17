@@ -22,8 +22,7 @@
 #define SPI_FREQUENCY  40000000     // drop to 20000000 if the picture shows glitches
 
 #define LOAD_GLCD
-#define LOAD_FONT2
-#define LOAD_FONT4
+#define LOAD_FONT7                  // seven-segment digits for the sleep clock
 #define SMOOTH_FONT
 
 #endif

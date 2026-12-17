@@ -30,4 +30,9 @@ contextBridge.exposeInMainWorld("native", {
   installAppUpdate: () => ipcRenderer.invoke("install-app-update"),
   latestFirmware: () => ipcRenderer.invoke("latest-firmware"),
   downloadFirmware: (url) => ipcRenderer.invoke("download-firmware", url),
+  typeText: (text) => ipcRenderer.invoke("type-text", text),
+  audioOutputs: () => ipcRenderer.invoke("audio-outputs"),
+  programIcon: (file) => ipcRenderer.invoke("program-icon", file),
+  onPcSleep: (cb) => ipcRenderer.on("pc-sleep", (_e, asleep) => cb(asleep)),
+  onForeground: (cb) => ipcRenderer.on("foreground", (_e, fg) => cb(fg)),
 });

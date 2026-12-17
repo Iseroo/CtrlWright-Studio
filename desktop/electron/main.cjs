@@ -1,5 +1,5 @@
-// Electron main process: window, tray, serial-port selection, running PC actions, the PC's lock state and volume
-// for the pad, and updates from GitHub releases.
+// Electron main process: window, tray, serial-port selection, running PC actions, typing text for the pad, the PC's
+// lock, sleep and volume state for the pad, the program in front (automatic profiles), and updates from GitHub releases.
 const { app, BrowserWindow, Menu, Tray, ipcMain, dialog, shell, nativeImage, nativeTheme, powerMonitor } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -18,7 +18,10 @@ let win = null;
 let tray = null;
 let quitting = false;
 let preferredPortId = null;
-let settings = { closeToTray: false, startWithWindows: false, checkUpdates: true, lockWithPc: true };
+let settings = {
+  closeToTray: false, startWithWindows: false, checkUpdates: true, lockWithPc: true, sleepWithPc: true,
+  autoProfile: false, autoRules: [], autoFallback: -1,
+};
 
 function loadSettings() {
   try {
@@ -140,13 +143,109 @@ function ensureTray() {
   tray.on("click", showWindow);
 }
 
-// ------------------------------------------------------------------ PC actions
-function runAction(action) {
-  if (!action || typeof action.target !== "string" || !action.target.trim()) {
-    return { ok: false, error: "No target set for this action." };
+// ------------------------------------------------------------------ PC helper (typing, audio devices, volumes)
+// pc-helper.ps1 runs once and takes one command per line; each answer carries the command's number.
+let helper = null;
+let helperSeq = 0;
+const helperWaiting = new Map();          // id -> { resolve, reject, timer }
+
+function startHelper() {
+  if (process.platform !== "win32") throw new Error("This works on Windows only.");
+  if (helper) return helper;
+  const script = fs.readFileSync(path.join(__dirname, "pc-helper.ps1"), "utf8");
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+    { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  let pending = "";
+  child.stdout.on("data", (chunk) => {
+    pending += chunk.toString("utf8");
+    let nl;
+    while ((nl = pending.indexOf("\n")) >= 0) {
+      const m = pending.slice(0, nl).trim().match(/^(\d+) (OK|ERR) ?(\S*)$/);
+      pending = pending.slice(nl + 1);
+      if (!m) continue;
+      const w = helperWaiting.get(m[1]);
+      if (!w) continue;
+      helperWaiting.delete(m[1]);
+      clearTimeout(w.timer);
+      const text = Buffer.from(m[3] || "", "base64").toString("utf8");
+      if (m[2] === "OK") w.resolve(text);
+      else w.reject(new Error(text || "That did not work."));
+    }
+  });
+  const gone = () => {
+    if (helper === child) helper = null;
+    for (const [id, w] of helperWaiting) { clearTimeout(w.timer); w.reject(new Error("The PC helper stopped.")); helperWaiting.delete(id); }
+  };
+  child.on("error", gone);
+  child.on("exit", gone);
+  helper = child;
+  return child;
+}
+
+function askHelper(command, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try { child = startHelper(); } catch (err) { reject(err); return; }
+    const id = String(++helperSeq);
+    const timer = setTimeout(() => { helperWaiting.delete(id); reject(new Error("The PC helper did not answer.")); }, timeoutMs);
+    helperWaiting.set(id, { resolve, reject, timer });
+    child.stdin.write(`${id} ${command}\n`);
+  });
+}
+
+function stopHelper() {
+  if (helper) {
+    try { helper.kill(); } catch { /* already gone */ }
+    helper = null;
   }
+}
+
+const b64 = (text) => Buffer.from(String(text ?? ""), "utf8").toString("base64");
+
+async function audioOutputs() {
+  const text = await askHelper("OUTPUTS");
+  return text.split("\n").filter(Boolean).map((line) => {
+    const [id, isDefault, name] = line.split("\t");
+    return { id, name: name || id, isDefault: isDefault === "1" };
+  });
+}
+
+// ------------------------------------------------------------------ PC actions
+async function runAction(action) {
+  if (!action || typeof action.target !== "string") return { ok: false, error: "No target set for this action." };
   const target = action.target.trim();
   try {
+    if (action.kind === "audio-output") {
+      const name = await askHelper(`SETOUT ${b64(target)}`);
+      return { ok: true, message: `Now playing through ${name}.` };
+    }
+    if (action.kind === "mic-mute") {
+      const mode = ["on", "off"].includes(target) ? target : "toggle";
+      const muted = (await askHelper(`MIC ${mode}`)) === "1";
+      return { ok: true, message: muted ? "Microphone muted." : "Microphone on." };
+    }
+    if (!target) return { ok: false, error: "No target set for this action." };
+    if (action.kind === "app-volume") {
+      const change = /^(mute|[+-]?\d{1,3})$/.test(String(action.args || "").trim()) ? String(action.args).trim() : "+10";
+      const [found, percent, muted] = (await askHelper(`APPVOL ${b64(target)} ${change}`)).split(" ");
+      if (found === "0") return { ok: false, error: `${target} is not playing any sound right now.` };
+      return { ok: true, message: muted === "1" ? `${target} muted.` : `${target} at ${percent} %.` };
+    }
+    if (action.kind === "web") {
+      if (!/^https?:\/\//i.test(target)) return { ok: false, error: "The address must start with http:// or https://." };
+      const method = String(action.args || "GET").toUpperCase();
+      const headers = {};
+      for (const line of String(action.headers || "").split(/\r?\n/)) {
+        const c = line.indexOf(":");
+        if (c > 0) headers[line.slice(0, c).trim()] = line.slice(c + 1).trim();
+      }
+      const r = await fetch(target, {
+        method, headers, body: method === "GET" || method === "HEAD" ? undefined : String(action.body || ""),
+        signal: AbortSignal.timeout(10000),
+      });
+      return r.ok ? { ok: true, message: `Answered ${r.status}.` } : { ok: false, error: `Answered ${r.status} ${r.statusText}.` };
+    }
     if (action.kind === "url") {
       if (!/^[a-z][a-z0-9+.-]*:/i.test(target)) return { ok: false, error: "The address must start with https:// (or another scheme)." };
       shell.openExternal(target);
@@ -171,6 +270,49 @@ function runAction(action) {
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
+}
+
+// ------------------------------------------------------------------ the program in front (automatic profiles)
+// focus-watch.ps1 prints "FG <program> <title>" on every change; it runs only while automatic profiles are on.
+let focusChild = null;
+
+function startFocusWatch() {
+  if (process.platform !== "win32" || focusChild) return;
+  try {
+    const script = fs.readFileSync(path.join(__dirname, "focus-watch.ps1"), "utf8");
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+      { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    let pending = "";
+    child.stdout.on("data", (chunk) => {
+      pending += chunk.toString("utf8");
+      let nl;
+      while ((nl = pending.indexOf("\n")) >= 0) {
+        const m = pending.slice(0, nl).trim().match(/^FG (\S*) ?(\S*)$/);
+        pending = pending.slice(nl + 1);
+        if (!m || !win || win.isDestroyed() || win.isFocused()) continue;      // not while this app is in front
+        const program = Buffer.from(m[1], "base64").toString("utf8");
+        if (program.toLowerCase() === path.basename(process.execPath).toLowerCase()) continue;
+        win.webContents.send("foreground", { program, title: Buffer.from(m[2] || "", "base64").toString("utf8") });
+      }
+    });
+    const gone = () => { if (focusChild === child) focusChild = null; };
+    child.on("error", gone);
+    child.on("exit", gone);
+    focusChild = child;
+  } catch { /* no automatic profiles */ }
+}
+
+function stopFocusWatch() {
+  if (focusChild) {
+    try { focusChild.kill(); } catch { /* already gone */ }
+    focusChild = null;
+  }
+}
+
+function applyFocusWatch() {
+  if (settings.autoProfile) startFocusWatch();
+  else stopFocusWatch();
 }
 
 // ------------------------------------------------------------------ "now playing" from Windows
@@ -341,6 +483,20 @@ ipcMain.handle("set-preferred-port", (_e, portId, silent) => {
   silentPick = !!silent;
 });
 ipcMain.handle("run-action", (_e, action) => runAction(action));
+ipcMain.handle("type-text", async (_e, text) => {
+  if (typeof text !== "string" || !text) return;
+  await askHelper(`TYPE ${b64(text.slice(0, 2000))}`, 15000);
+});
+ipcMain.handle("audio-outputs", () => audioOutputs());
+ipcMain.handle("program-icon", async (_e, file) => {
+  if (typeof file !== "string" || !file) return null;
+  try {
+    const icon = await app.getFileIcon(file, { size: "large" });
+    return icon.isEmpty() ? null : icon.toDataURL();
+  } catch {
+    return null;
+  }
+});
 ipcMain.handle("pick-file", async () => {
   const r = await dialog.showOpenDialog(win, { title: "Choose a program or file", properties: ["openFile"] });
   return r.canceled ? null : r.filePaths[0];
@@ -348,11 +504,17 @@ ipcMain.handle("pick-file", async () => {
 ipcMain.handle("get-settings", () => settings);
 ipcMain.handle("set-settings", (_e, patch) => {
   const wasChecking = settings.checkUpdates;
+  const rules = Array.isArray(patch.autoRules) ? patch.autoRules.slice(0, 50).map((r) => ({
+    program: String(r?.program ?? "").slice(0, 100), title: String(r?.title ?? "").slice(0, 200),
+    profile: Math.max(0, Math.min(3, Number(r?.profile) || 0)),
+  })) : settings.autoRules;
   settings = {
     ...settings, closeToTray: !!patch.closeToTray, startWithWindows: !!patch.startWithWindows,
-    checkUpdates: patch.checkUpdates !== false, lockWithPc: patch.lockWithPc !== false,
+    checkUpdates: patch.checkUpdates !== false, lockWithPc: patch.lockWithPc !== false, sleepWithPc: patch.sleepWithPc !== false,
+    autoProfile: !!patch.autoProfile, autoRules: rules, autoFallback: Math.max(-1, Math.min(3, Number(patch.autoFallback ?? -1))),
   };
   saveSettings();
+  applyFocusWatch();
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: settings.startWithWindows, args: ["--hidden"] });
   if (settings.closeToTray) ensureTray();
   if (settings.checkUpdates && !wasChecking) void checkAppUpdate();
@@ -394,6 +556,11 @@ if (!app.requestSingleInstanceLock()) {
     startVolumeWatch();
     powerMonitor.on("lock-screen", () => setPcLocked(true));
     powerMonitor.on("unlock-screen", () => setPcLocked(false));
+    // the pad's screen sleeps with the PC (sent before Windows suspends USB, and again on waking)
+    const pcSleep = (asleep) => { if (win && !win.isDestroyed()) win.webContents.send("pc-sleep", asleep); };
+    powerMonitor.on("suspend", () => pcSleep(true));
+    powerMonitor.on("resume", () => pcSleep(false));
+    applyFocusWatch();
     setTimeout(() => void checkAppUpdate(), 8000);
     setInterval(() => void checkAppUpdate(), CHECK_EVERY_MS);
     if (settings.closeToTray) ensureTray();
@@ -403,6 +570,6 @@ if (!app.requestSingleInstanceLock()) {
       win.webContents.executeJavaScript("window.__padAutoConnect && window.__padAutoConnect()", true).catch(() => {});
     });
   });
-  app.on("before-quit", () => { quitting = true; stopMediaWatch(); stopVolumeWatch(); });
+  app.on("before-quit", () => { quitting = true; stopMediaWatch(); stopVolumeWatch(); stopFocusWatch(); stopHelper(); });
   app.on("window-all-closed", () => app.quit());
 }

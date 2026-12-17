@@ -1,7 +1,9 @@
 // Client for the pad's line-based serial protocol (firmware/src/protocol.cpp).
 import {
-  emptySlot, imageToRgb565Base64, limitBytes, MAX_KEYS, MAX_PAGES, MAX_SEQ_STEPS, MAX_SLOTS, padText, PROFILE_NAME_BYTES,
-  rgb565ToDataUrl, sameOnDevice, sanitizeEvent, sanitizeLabel, SLOTS_PER_PAGE, type PadProfile, type Profile, type Slot,
+  emptyAction, emptySlot, imageToRgb565Base64, limitBytes, MAX_KEYS, MAX_PAGES, MAX_SEQ_STEPS, MAX_SLOTS, MAX_TEXT_BYTES,
+  MAX_WEB_BYTES, needsNewFirmware, OLD_MAX_SEQ_STEPS, padText, parseWebSpec, PROFILE_NAME_BYTES, rgb565ToDataUrl, sameAction,
+  sameOnDevice, sanitizeEvent, sanitizeLabel, SLOTS_PER_PAGE, VARIANT_NUMBER, VARIANTS, webSpec, type KeyAction, type PadProfile,
+  type Profile, type SeqStep, type Slot, type SlotType,
 } from "./model";
 import { toBase64, type FirmwareFile } from "./firmware";
 import type { Transport } from "./transport";
@@ -18,14 +20,30 @@ export interface DeviceInfo {
   lock: LockState;       // "none" for firmware before 2.7.0
   pin: boolean;          // a PIN is set on the pad
   lockable: boolean;     // the firmware knows about locking (2.7.0 and later)
+  keys2: boolean;        // double press, hold, toggle keys, texts, web requests, PC sleep (2.9.0 and later)
+  wifi: "off" | "on" | "connected" | null;   // null: the firmware has no Wi-Fi
+  maxSteps: number;
 }
+
+export interface WifiState { enabled: boolean; connected: boolean; ssid: string; ip: string; rssi: number }
+
+const utf8ToBase64 = (text: string) => toBase64(new TextEncoder().encode(text));
+const base64ToUtf8 = (b64: string) => {
+  try { return new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))); } catch { return ""; }
+};
+const stepAction = (st: SeqStep) => (st.char ? 2 : st.keyDown ? 1 : 0);
+const SLOT_TYPES: SlotType[] = ["HID", "CDC", "SEQ", "TXT", "WEB"];
+const asType = (t: string): SlotType => (SLOT_TYPES.includes(t as SlotType) ? (t as SlotType) : "HID");
 
 /** none: unlocked. pc: locked because the PC is locked. pin: locked until the PIN (or the app) unlocks it. */
 export type LockState = "none" | "pc" | "pin";
 const LOCK_STATES: LockState[] = ["none", "pc", "pin"];
 
 export type DeviceEvent =
-  | { type: "fired"; slot: number }
+  | { type: "fired"; slot: number; variant: number }
+  | { type: "type"; text: string }               // text for the app to type (characters a keyboard cannot send)
+  | { type: "toggle"; slot: number; on: boolean }
+  | { type: "web"; slot: number; status: number }
   | { type: "select"; page: number; slot: number }
   | { type: "page"; page: number }
   | { type: "event"; name: string }
@@ -47,13 +65,15 @@ export class DeviceClient {
   private pending: Pending | null = null;
   private collector: ((line: string) => void) | null = null;
   private chain: Promise<unknown> = Promise.resolve();
+  /** What the connected firmware can store; set by info(). */
+  keys2 = false;
 
   constructor(readonly transport: Transport) {
     transport.onLine = (line) => this.handleLine(line);
   }
 
   private handleLine(line: string) {
-    if (!/^(STEP:|SLOT:|ACK:IMG_DATA|ACK:FW_DATA|IMGD:|ACK:MEDIA|ACK:TIME|ACK:VOLUME|ACK:PC_LOCK)/.test(line)) this.onLog("rx", line);
+    if (!/^(STEP:|SLOT:|KEY:|ACT:|TEXT:|WEB:\d+:\d+:|TYPE:|ACK:IMG_DATA|ACK:FW_DATA|IMGD:|ACK:MEDIA|ACK:TIME|ACK:VOLUME|ACK:PC_LOCK)/.test(line)) this.onLog("rx", line);
     if (this.collector) this.collector(line);
     if (this.pending && this.pending.match(line)) {
       const p = this.pending;
@@ -62,7 +82,12 @@ export class DeviceClient {
       p.resolve(line);
       return;
     }
-    if (line.startsWith("FIRED:")) this.onEvent({ type: "fired", slot: Number(line.slice(6)) });
+    if (line.startsWith("FIRED:")) {
+      const [slot, variant] = line.slice(6).split(":").map(Number);
+      this.onEvent({ type: "fired", slot, variant: variant || 0 });
+    } else if (line.startsWith("TYPE:")) this.onEvent({ type: "type", text: base64ToUtf8(line.slice(5)) });
+    else if (/^TOGGLE:\d+:[01]$/.test(line)) this.onEvent({ type: "toggle", slot: Number(line.split(":")[1]), on: line.endsWith(":1") });
+    else if (/^WEB:\d+:-?\d+$/.test(line)) this.onEvent({ type: "web", slot: Number(line.split(":")[1]), status: Number(line.split(":")[2]) });
     else if (line.startsWith("SEL:")) {
       const [page, slot] = line.slice(4).split(":").map(Number);
       this.onEvent({ type: "select", page, slot });
@@ -124,13 +149,20 @@ export class DeviceClient {
       const f = line.split(":");
       const v: Record<string, string> = {};
       for (let i = 1; i + 1 < f.length; i += 2) v[f[i]] = f[i + 1];
+      this.keys2 = v.KEYS === "2";
       return {
         firmware: v.FW ?? "?", usb: v.USB === "1", ble: v.BLE === "1", output: (v.OUT as OutputMode) ?? "AUTO",
         profile: Number(v.PROFILE) || 0, ota: v.OTA === "1",
         lock: LOCK_STATES[Number(v.LOCK)] ?? "none", pin: v.PIN === "1", lockable: v.LOCK !== undefined,
+        keys2: this.keys2, wifi: v.WIFI === undefined ? null : (["off", "on", "connected"] as const)[Number(v.WIFI)] ?? "off",
+        maxSteps: Number(v.MAXSTEPS) || OLD_MAX_SEQ_STEPS,
       };
     } catch {
-      return { firmware: "legacy", usb: true, ble: false, output: "USB", profile: 0, ota: false, lock: "none", pin: false, lockable: false };
+      this.keys2 = false;
+      return {
+        firmware: "legacy", usb: true, ble: false, output: "USB", profile: 0, ota: false, lock: "none", pin: false, lockable: false,
+        keys2: false, wifi: null, maxSteps: OLD_MAX_SEQ_STEPS,
+      };
     }
   }
 
@@ -211,6 +243,37 @@ export class DeviceClient {
     } catch { /* older firmware */ }
   }
 
+  /** The PC went to sleep or turned its screen off (true), or woke (false): the pad's screen follows. */
+  async setPcSleep(asleep: boolean) {
+    if (!this.keys2) return;
+    try {
+      await this.exclusive(() => this.ask(`PC_SLEEP:${asleep ? 1 : 0}`, (l) => l === "ACK:PC_SLEEP", 800, true));
+    } catch { /* not answered: nothing to do */ }
+  }
+
+  /** Set a toggle key's state, for example from the real microphone mute state. */
+  async setToggle(slot: number, on: boolean) {
+    if (!this.keys2) return;
+    await this.request(`SET_TOGGLE:${slot}:${on ? 1 : 0}`, "ACK:TOGGLE");
+  }
+
+  /** The Wi-Fi network the pad joins for its own web requests ("" forgets it). Stays on the pad. */
+  async setWifi(ssid: string, password: string) {
+    await this.request(`WIFI_SET:${utf8ToBase64(ssid)}:${utf8ToBase64(password)}`, "ACK:WIFI_SET", 4000);
+  }
+
+  async enableWifi(on: boolean) { await this.request(`WIFI_ENABLE:${on ? 1 : 0}`, "ACK:WIFI_ENABLE", 4000); }
+
+  async wifiState(): Promise<WifiState | null> {
+    try {
+      const line = await this.request("GET_WIFI", "WIFI:", 1500);
+      const f = line.split(":");          // WIFI:<on>:<connected>:<b64 ssid>:<ip>:<rssi>
+      return { enabled: f[1] === "1", connected: f[2] === "1", ssid: base64ToUtf8(f[3] ?? ""), ip: f[4] ?? "", rssi: Number(f[5]) || 0 };
+    } catch {
+      return null;
+    }
+  }
+
   /** The profiles stored on the pad. Firmware without profiles reports a single one. */
   async listProfiles(): Promise<PadProfile[]> {
     return this.exclusive(async () => {
@@ -241,13 +304,13 @@ export class DeviceClient {
   }
 
   /** Download one key's picture from the pad as a PNG data URL (null if it has none). */
-  async readImage(slot: number): Promise<string | null> {
+  async readImage(slot: number, second = false): Promise<string | null> {
     return this.exclusive(async () => {
       const chunks: string[] = [];
       this.collector = (l) => { if (l.startsWith("IMGD:")) chunks.push(l.slice(5)); };
       let end: string;
       try {
-        end = await this.ask(`GET_IMG:${slot}`, (l) => l === `END_IMG:${slot}` || l === `NO_IMG:${slot}`, 6000, true);
+        end = await this.ask(`GET_IMG:${slot}${second ? ":B" : ""}`, (l) => l === `END_IMG:${slot}` || l === `NO_IMG:${slot}`, 6000, true);
       } finally {
         this.collector = null;
       }
@@ -273,6 +336,14 @@ export class DeviceClient {
         profile.slots[i].deviceHasImage = false;
       }
       onProgress(++done, withImage.length);
+    }
+    for (let i = 0; i < MAX_SLOTS; i++) {
+      const s = profile.slots[i];
+      if (!s.deviceHasImage2) continue;
+      try {
+        const image = await this.readImage(i, true);
+        if (image) { s.image2 = image; s.deviceHasImage2 = false; }
+      } catch { /* keep the marker */ }
     }
     return profile;
   }
@@ -324,28 +395,74 @@ export class DeviceClient {
   private async writeSlot(i: number, slot: Slot, known: Slot | null) {
     const expect = async (cmd: string, prefix: string, timeout?: number) => {
       const reply = await this.request(cmd, prefix, timeout);
-      if (reply.startsWith("ERR:")) throw new Error(`The pad rejected slot ${i + 1}: ${reply}`);
+      if (reply.startsWith("ERR:")) throw new Error(`The pad rejected key ${i + 1}: ${reply}`);
     };
-    // a slot that used to be a sequence must have its steps removed first (this also resets its type)
-    if (slot.type !== "SEQ" && (!known || known.type === "SEQ")) await expect(`SET_SEQ:${i}:0`, "ACK:SET_SEQ");
+    if (!this.keys2 && needsNewFirmware(slot)) {
+      throw new Error(`Key ${(i % SLOTS_PER_PAGE) + 1} on page ${Math.floor(i / SLOTS_PER_PAGE) + 1} uses features that need ` +
+        "firmware 2.9 or later (double press, hold, two states, text or web request). Update the pad's firmware first.");
+    }
+    const keys = (a: KeyAction) => [...a.keys, 0, 0, 0, 0, 0, 0].slice(0, MAX_KEYS).join(",");
+    const wire = (t: SlotType) => (t === "SEQ" ? "HID" : t);    // a sequence becomes one at SEQ_END
 
-    const keys = [...slot.keys, 0, 0, 0, 0, 0, 0].slice(0, MAX_KEYS).join(",");
-    const type = slot.type === "CDC" ? "CDC" : "HID";
-    await expect(`SET_SLOT:${i}:${type}:${sanitizeLabel(slot.label)}:${slot.mods}:${keys}:${sanitizeEvent(slot.event)}`, `ACK:${i}`);
+    // a key that used to have steps, a text or a request must have them removed first (this also resets its kind)
+    const hadData = (a: KeyAction | null) => !a || a.type === "SEQ" || a.type === "TXT" || a.type === "WEB";
+    if (slot.type !== "SEQ" && hadData(known)) await expect(`SET_SEQ:${i}:0`, "ACK:SET_SEQ");
+    await expect(`SET_SLOT:${i}:${wire(slot.type)}:${sanitizeLabel(slot.label)}:${slot.mods}:${keys(slot)}:${sanitizeEvent(slot.event)}`, `ACK:${i}`);
+    await this.writeActionData(i, 0, slot, expect);
 
-    if (slot.type === "SEQ") {
-      const steps = slot.steps.slice(0, MAX_SEQ_STEPS);
-      await expect(`SET_SEQ:${i}:${steps.length}`, "ACK:SET_SEQ");
-      for (let s = 0; s < steps.length; s++) {
-        const st = steps[s];
-        await expect(`SEQ_STEP:${i}:${s}:${st.keycode}:${st.mods}:${st.delayMs}:${st.keyDown ? 1 : 0}`, "ACK:SEQ_STEP");
+    if (this.keys2) {
+      let mask = 1;
+      for (const v of VARIANTS) if (slot.alt[v] && (v !== "second" || slot.toggle)) mask |= 1 << VARIANT_NUMBER[v];
+      await expect(`SET_KEY:${i}:${slot.toggle ? 1 : 0}:${mask}`, "ACK:KEY");
+      for (const v of VARIANTS) {
+        const a = slot.alt[v];
+        if (!a || (v === "second" && !slot.toggle)) continue;
+        const was = known?.alt[v] ?? null;
+        if (known && sameAction(a, was)) continue;
+        const n = VARIANT_NUMBER[v];
+        if (a.type !== "SEQ" && hadData(was)) await expect(`SET_SEQ:${i}:0:${n}`, "ACK:SET_SEQ");
+        await expect(`SET_ACT:${i}:${n}:${wire(a.type)}:${a.mods}:${keys(a)}:${sanitizeEvent(a.event)}`, "ACK:ACT");
+        await this.writeActionData(i, n, a, expect);
       }
-      await expect(`SEQ_END:${i}`, "ACK:SEQ_END");
+      if (slot.toggle && (!known || known.label2 !== slot.label2 || !known.toggle)) {
+        await expect(`SET_LABEL2:${i}:${sanitizeLabel(slot.label2)}`, "ACK:LABEL2");
+      }
     }
 
-    if (slot.image && (!known || known.image !== slot.image)) {
-      const b64 = await imageToRgb565Base64(slot.image);
-      await expect(`IMG_BEGIN:${i}`, "ACK:IMG_BEGIN");
+    await this.writePicture(i, false, slot.image, slot.deviceHasImage, known ? known.image : null, !known || !!known.image || known.deviceHasImage);
+    if (this.keys2 && slot.toggle) {
+      const knownHad = !known || !known.toggle || !!known.image2 || known.deviceHasImage2;
+      await this.writePicture(i, true, slot.image2, slot.deviceHasImage2, known?.toggle ? known.image2 : null, knownHad);
+    }
+  }
+
+  /** Steps, text or request of one action (variant 0 = the press). */
+  private async writeActionData(i: number, v: number, a: KeyAction, expect: (cmd: string, prefix: string, timeout?: number) => Promise<void>) {
+    const sfx = v ? `:${v}` : "";
+    if (a.type === "SEQ") {
+      const steps = a.steps.slice(0, this.keys2 ? MAX_SEQ_STEPS : OLD_MAX_SEQ_STEPS);
+      await expect(`SET_SEQ:${i}:${steps.length}${sfx}`, "ACK:SET_SEQ");
+      for (let s = 0; s < steps.length; s++) {
+        const st = steps[s];
+        const action = this.keys2 ? stepAction(st) : st.keyDown ? 1 : 0;
+        await expect(`SEQ_STEP:${i}:${s}:${st.keycode}:${st.mods}:${st.delayMs}:${action}${sfx}`, "ACK:SEQ_STEP");
+      }
+      await expect(`SEQ_END:${i}${sfx}`, "ACK:SEQ_END");
+    } else if (a.type === "TXT") {
+      await expect(`SET_TEXT:${i}:${v}:${utf8ToBase64(limitBytes(a.text, MAX_TEXT_BYTES))}`, "ACK:TEXT", 4000);
+    } else if (a.type === "WEB") {
+      const spec = webSpec(a.web ?? parseWebSpec(""));
+      if (new TextEncoder().encode(spec).length > MAX_WEB_BYTES) throw new Error(`The web request on key ${i + 1} is too long (at most ${MAX_WEB_BYTES} bytes).`);
+      await expect(`SET_WEB:${i}:${v}:${utf8ToBase64(spec)}`, "ACK:WEB", 4000);
+    }
+  }
+
+  private async writePicture(i: number, second: boolean, image: string | null, onPadOnly: boolean, knownImage: string | null, knownHad: boolean) {
+    const sfx = second ? ":B" : "";
+    if (image && knownImage !== image) {
+      const b64 = await imageToRgb565Base64(image);
+      const begin = await this.request(`IMG_BEGIN:${i}${sfx}`, "ACK:IMG_BEGIN");
+      if (begin.startsWith("ERR:")) throw new Error(`The pad could not take the picture for key ${i + 1}: ${begin}`);
       // Short lines (under 256 bytes) fit any receive buffer. Firmware 2.0.1+ answers every chunk,
       // so the upload paces itself; older firmware says nothing and gets a fixed pause instead.
       const CHUNK = 240;
@@ -370,8 +487,9 @@ export class DeviceClient {
         throw new Error(`The picture for key ${i + 1} did not arrive completely (${done}). Try sending again.`);
       }
       if (done.startsWith("ERR:")) throw new Error(`The pad could not store the picture for key ${i + 1}: ${done}`);
-    } else if (!slot.image && !slot.deviceHasImage && (!known || known.image || known.deviceHasImage)) {
-      await expect(`CLR_IMG:${i}`, "ACK:CLR_IMG");
+    } else if (!image && !onPadOnly && knownHad) {
+      const reply = await this.request(`CLR_IMG:${i}${sfx}`, "ACK:CLR_IMG");
+      if (reply.startsWith("ERR:")) throw new Error(`The pad rejected key ${i + 1}: ${reply}`);
     }
   }
 }
@@ -379,6 +497,14 @@ export class DeviceClient {
 /** Turn the GET_CONFIG reply into a profile. Images are not sent back by the pad, only a flag. */
 export function parseConfig(lines: string[]): Profile {
   const profile: Profile = { pageCounts: [0, 0, 0], slots: Array.from({ length: MAX_SLOTS }, emptySlot) };
+  const variantName = (v: number) => VARIANTS.find((name) => VARIANT_NUMBER[name] === v);
+  const actionAt = (i: number, v: number): KeyAction | null => {
+    if (!(i >= 0 && i < MAX_SLOTS)) return null;
+    if (v === 0) return profile.slots[i];
+    const name = variantName(v);
+    if (!name) return null;
+    return (profile.slots[i].alt[name] ??= emptyAction());
+  };
   for (const line of lines) {
     let m: RegExpMatchArray | null;
     if ((m = line.match(/^PAGE:(\d+):COUNT:(\d+)$/))) {
@@ -389,19 +515,46 @@ export function parseConfig(lines: string[]): Profile {
       const i = Number(parts[1]);
       if (!(i >= 0 && i < MAX_SLOTS) || parts.length < 8) continue;
       const s = profile.slots[i];
-      s.type = parts[2] === "CDC" || parts[2] === "SEQ" ? parts[2] : "HID";
+      s.type = asType(parts[2]);
       s.label = parts[3];
       s.mods = Number(parts[4]) || 0;
       s.keys = [...parts[5].split(",").map((k) => Number(k) || 0), 0, 0, 0, 0, 0, 0].slice(0, MAX_KEYS);
       s.event = parts.slice(6, parts.length - 1).join(":");
       s.deviceHasImage = parts[parts.length - 1] === "1";
-    } else if ((m = line.match(/^STEP:(\d+):(\d+):(\d+):(\d+):(\d+):(\d+)$/))) {
-      const i = Number(m[1]), si = Number(m[2]);
-      if (i < MAX_SLOTS && si < MAX_SEQ_STEPS) {
-        profile.slots[i].steps[si] = { keycode: Number(m[3]), mods: Number(m[4]), delayMs: Number(m[5]), keyDown: m[6] === "1" };
+    } else if ((m = line.match(/^KEY:(\d+):(\d+):(\d+):([01]):([01]):(.*)$/))) {
+      const i = Number(m[1]);
+      if (i >= MAX_SLOTS) continue;
+      const s = profile.slots[i];
+      s.toggle = (Number(m[2]) & 1) !== 0;
+      s.toggleOn = m[4] === "1";
+      s.deviceHasImage2 = m[5] === "1";
+      s.label2 = m[6];
+    } else if ((m = line.match(/^ACT:(\d+):(\d+):([A-Z]+):(\d+):([\d,]*):(.*)$/))) {
+      const a = actionAt(Number(m[1]), Number(m[2]));
+      if (!a) continue;
+      a.type = asType(m[3]);
+      a.mods = Number(m[4]) || 0;
+      a.keys = [...m[5].split(",").map((k) => Number(k) || 0), 0, 0, 0, 0, 0, 0].slice(0, MAX_KEYS);
+      a.event = m[6];
+    } else if ((m = line.match(/^STEP:(\d+):(\d+):(\d+):(\d+):(\d+):(\d+)(?::(\d+))?$/))) {
+      const a = actionAt(Number(m[1]), Number(m[7] ?? 0)), si = Number(m[2]);
+      if (a && si < MAX_SEQ_STEPS) {
+        const act = Number(m[6]);
+        a.steps[si] = { keycode: Number(m[3]), mods: Number(m[4]), delayMs: Number(m[5]), keyDown: act === 1, ...(act === 2 ? { char: true } : {}) };
       }
+    } else if ((m = line.match(/^(TEXT|WEB):(\d+):(\d+):([A-Za-z0-9+/=]*)$/))) {
+      const a = actionAt(Number(m[2]), Number(m[3]));
+      if (!a) continue;
+      const text = base64ToUtf8(m[4]);
+      if (m[1] === "TEXT") a.text = text;
+      else a.web = parseWebSpec(text);
     }
   }
-  for (const s of profile.slots) s.steps = Array.from(s.steps, (st) => st ?? { keycode: 0, mods: 0, delayMs: 0, keyDown: false });
+  const fill = (a: KeyAction) => { a.steps = Array.from(a.steps, (st) => st ?? { keycode: 0, mods: 0, delayMs: 0, keyDown: false }); };
+  for (const s of profile.slots) {
+    fill(s);
+    for (const v of VARIANTS) if (s.alt[v]) fill(s.alt[v]!);
+    if (!s.toggle) s.alt.second = null;
+  }
   return profile;
 }

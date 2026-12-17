@@ -27,6 +27,16 @@ const PATHS: Record<string, string[]> = {
   pencil: ["M4 20h4L19 9l-4-4L4 16v4z", "M13.5 6.5l4 4"],
   retry: ["M4 12a8 8 0 1 0 2.6-5.9", "M4 4v5h5"],
   spinner: ["M12 3a9 9 0 1 0 9 9"],
+  text: ["M4 7V5h16v2", "M12 5v14", "M9 19h6"],
+  web: ["M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0-18 0", "M3 12h18", "M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"],
+  wifi: ["M5 12.5a10 10 0 0 1 14 0", "M8.5 16a5 5 0 0 1 7 0", "M2 9a15 15 0 0 1 20 0", "M12 19.5h.01"],
+  toggle: ["M3 12a5 5 0 0 1 5-5h8a5 5 0 0 1 0 10H8a5 5 0 0 1-5-5z", "M16 12m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0"],
+  plus: ["M12 5v14M5 12h14"],
+  up: ["M6 15l6-6 6 6"],
+  down: ["M6 9l6 6 6-6"],
+  close: ["M6 6l12 12M18 6 6 18"],
+  search: ["M11 11m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0", "M20 20l-4-4"],
+  profile: ["M4 6h16M4 12h16M4 18h10"],
 };
 
 export function Icon({ name, size = 18, className = "" }: { name: keyof typeof PATHS | string; size?: number; className?: string }) {

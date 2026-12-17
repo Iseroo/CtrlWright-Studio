@@ -18,10 +18,24 @@ namespace settings
     extern uint8_t homePage;        // page a short press of the knob jumps to
     extern uint8_t bleEnabled;      // Bluetooth radio on (1) or off (0)
     extern uint8_t autoLockIndex;   // index into the auto-lock choices (0 = never)
+    extern uint8_t holdIndex;       // how long a key is held before its "hold" action runs
+    extern uint8_t doubleIndex;     // how quickly a second press counts as a double press
+    extern uint8_t knob2Mode;       // what turning does while the knob is held down (Knob2Mode)
+    extern uint8_t sleepIndex;      // screen sleeps after this long without use (0 = never)
+    extern uint8_t sleepStyle;      // what the sleeping screen shows (SleepStyle)
+    extern uint8_t unicodeMode;     // how characters a keyboard cannot send are typed without the app (UnicodeMode)
+    extern uint8_t wifiEnabled;     // Wi-Fi on (1) or off (0); network and password are set from the app
+
+    enum Knob2Mode : uint8_t { K2_OFF = 0, K2_PAGES = 1, K2_VOLUME = 2, K2_SELECT = 3, K2_TRACKS = 4, K2_BRIGHT = 5, K2_COUNT = 6 };
+    enum SleepStyle : uint8_t { SLEEP_CLOCK = 0, SLEEP_BLANK = 1, SLEEP_STYLE_COUNT = 2 };
+    enum UnicodeMode : uint8_t { UNI_APP = 0, UNI_WINDOWS = 1, UNI_LINUX = 2, UNI_MAC = 3, UNI_COUNT = 4 };
 
     constexpr int DIM_CHOICES = 4;
     constexpr int BRIGHT_CHOICES = 4;
     constexpr int AUTOLOCK_CHOICES = 5;
+    constexpr int HOLD_CHOICES = 3;
+    constexpr int DOUBLE_CHOICES = 3;
+    constexpr int SLEEP_CHOICES = 5;
 
     void begin();                   // load from flash
     void save();
@@ -30,6 +44,10 @@ namespace settings
     uint32_t dimAfterMs();
     uint8_t brightnessChoice(int index);
     uint16_t autoLockMinutes(int index); // 0 = never
+    uint16_t holdMs(int index);
+    uint16_t doubleMs(int index);
+    uint16_t sleepMinutes(int index);    // 0 = never
+    uint32_t sleepAfterMs();
 }
 
 namespace wallclock
@@ -64,6 +82,9 @@ enum StrId : uint8_t
     S_VOLUME_FMT, S_MUTED, S_VOL_UP, S_VOL_DOWN,
     S_MENU_KEYS, S_ABOUT, S_KEY_FMT, S_UP, S_DOWN, S_VALUE_PREV, S_VALUE_NEXT, S_OK, S_CLOSE_MENU, S_FIRST_ITEM, S_LAST_ITEM, S_KNOB_TURN, S_KNOB_PRESS, S_KNOB_HOLD, S_MOVE,
     S_FIRMWARE, S_APP_NEEDED, S_CONNECTED, S_SIGNAL, S_TEMP, S_UPTIME, S_FREE_RAM, S_STORAGE, S_BT_ADDRESS,
+    S_HOLD_TIME, S_DOUBLE_TIME, S_MS_FMT, S_KNOB2, S_KNOB_TRACKS, S_SLEEP, S_SLEEP_SHOWS, S_SLEEP_BLANK,
+    S_UNICODE, S_UNI_APP, S_WIFI, S_WIFI_NOT_SET, S_IP, S_REQ_OK_FMT, S_REQ_FAIL, S_NO_WIFI, S_BRIGHT_FMT,
+    S_WIFI_CONNECTING,
     S_COUNT
 };
 

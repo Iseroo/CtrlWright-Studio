@@ -3,29 +3,47 @@ import {
   codeFromEvent, comboLabel, isMediaKey, keyLabel, MEDIA_KEYS, MODIFIERS, modifierBit, modsFromEvent, modsLabel, PICKABLE_KEYS,
 } from "../lib/keys";
 import { Icon } from "./Icon";
+import { PicturePicker } from "./PicturePicker";
 import {
-  emptySlot, fileToButtonImage, LOCK_EVENT, MAX_KEYS, MAX_PAGES, MAX_SEQ_STEPS, sanitizeEvent, sanitizeLabel, slotKind, slotSummary,
-  type ActionMap, type PcAction, type SeqStep, type Slot, type SlotKind,
+  emptyAction, emptySlot, emptyWeb, LOCK_EVENT, MAX_KEYS, MAX_PAGES, MAX_TEXT_BYTES, MAX_WEB_BYTES, needsPictureLabel,
+  sanitizeEvent, sanitizeLabel, slotKind, slotSummary, webSpec, type ActionMap, type KeyAction, type PcAction, type SeqStep,
+  type Slot, type SlotKind, type Variant,
 } from "../lib/model";
+import { textToPicture } from "../lib/pictures";
 
-const KINDS: { kind: Exclude<SlotKind, "empty">; label: string; hint: string }[] = [
+type Kind = Exclude<SlotKind, "empty">;
+
+const KINDS: { kind: Kind; label: string; hint: string; newFirmware?: boolean }[] = [
   { kind: "shortcut", label: "Shortcut", hint: "Press a key combination, like Ctrl + C." },
   { kind: "media", label: "Media", hint: "Volume, play/pause and track keys." },
-  { kind: "sequence", label: "Sequence", hint: "Replay several key presses in order." },
-  { kind: "action", label: "PC action", hint: "Start a program, open a file or website. Needs this app running and the USB cable." },
+  { kind: "text", label: "Text", newFirmware: true,
+    hint: "Type a text: words, accents, emoji, any language. Emoji and other characters a keyboard does not have are typed by this app (USB), or by the method chosen on the pad under Other characters." },
+  { kind: "sequence", label: "Sequence", hint: "Replay key presses and characters in order, with pauses." },
+  { kind: "action", label: "PC action", hint: "Start a program, change the speakers or a program's volume, mute the microphone. Needs this app running and the USB cable." },
+  { kind: "web", label: "Web request", newFirmware: true,
+    hint: "The pad sends a web request itself over Wi-Fi, with no PC needed: smart lights, Home Assistant, webhooks. Set up Wi-Fi under Pad & app." },
   { kind: "page", label: "Page", hint: "Jump to another page of keys on the pad." },
   { kind: "lock", label: "Lock pad", hint: "Lock the pad until its PIN is entered. Set the PIN under Pad & app." },
+];
+
+const TABS: { id: "press" | Variant; label: string; hint: string }[] = [
+  { id: "press", label: "Press", hint: "" },
+  { id: "double", label: "Double press", hint: "Two quick presses. The single press then waits a moment to make sure no second press follows (set the time on the pad: Settings, Double press)." },
+  { id: "hold", label: "Hold", hint: "Keep the key down. The press then happens on release instead (set the time on the pad: Settings, Hold time)." },
+  { id: "second", label: "Second state", hint: "A two-state key: presses switch between the first state (Press) and this one, each with its own name and picture. The state is kept when the pad is off." },
 ];
 
 function padKeys(keys: number[]) {
   return [...keys, 0, 0, 0, 0, 0, 0].slice(0, MAX_KEYS);
 }
 
+type ActionPatch = (patch: Partial<KeyAction>) => void;
+
 // ------------------------------------------------------------------ shortcut capture
-function KeyCapture({ slot, onChange }: { slot: Slot; onChange: (patch: Partial<Slot>) => void }) {
+function KeyCapture({ action, onChange }: { action: KeyAction; onChange: ActionPatch }) {
   const [listening, setListening] = useState(false);
   const held = useRef<number[]>([]);
-  const combo = comboLabel(slot.mods, slot.keys);
+  const combo = comboLabel(action.mods, action.keys);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     e.preventDefault();
@@ -68,15 +86,15 @@ function KeyCapture({ slot, onChange }: { slot: Slot; onChange: (patch: Partial<
           <button
             key={m.bit}
             type="button"
-            className={`chip${slot.mods & m.bit ? " on" : ""}`}
-            onClick={() => onChange({ mods: slot.mods ^ m.bit })}
+            className={`chip${action.mods & m.bit ? " on" : ""}`}
+            onClick={() => onChange({ mods: action.mods ^ m.bit })}
           >
             {m.label}
           </button>
         ))}
         <select
           className="select grow"
-          value={slot.keys[0] && !isMediaKey(slot.keys[0]) ? slot.keys[0] : 0}
+          value={action.keys[0] && !isMediaKey(action.keys[0]) ? action.keys[0] : 0}
           onChange={(e) => onChange({ keys: padKeys(Number(e.target.value) ? [Number(e.target.value)] : []) })}
           aria-label="Pick a key from a list"
         >
@@ -93,17 +111,25 @@ function KeyCapture({ slot, onChange }: { slot: Slot; onChange: (patch: Partial<
 
 // ------------------------------------------------------------------ sequence
 function stepText(st: SeqStep) {
+  if (st.char) {
+    const ch = String.fromCodePoint(st.keycode);
+    return `Type ${st.keycode === 10 ? "a new line" : st.keycode === 9 ? "a tab" : `"${ch}"`}`;
+  }
   const what = [...modsLabel(st.mods), st.keycode ? keyLabel(st.keycode) : ""].filter(Boolean).join(" + ") || "?";
   return `${st.keyDown ? "Press" : "Release"} ${what}`;
 }
 
-function SequenceEditor({ slot, onChange }: { slot: Slot; onChange: (patch: Partial<Slot>) => void }) {
+function SequenceEditor({ action, onChange, maxSteps, chars }: { action: KeyAction; onChange: ActionPatch; maxSteps: number; chars: boolean }) {
   const [recording, setRecording] = useState(false);
   const [fixed, setFixed] = useState(true);
+  const [addKey, setAddKey] = useState(0);
+  const [addMods, setAddMods] = useState(0);
+  const [addText, setAddText] = useState("");
   const stepsRef = useRef<SeqStep[]>([]);
   const lastTime = useRef(0);
   const fixedRef = useRef(fixed);
   fixedRef.current = fixed;
+  const steps = action.steps;
 
   useEffect(() => {
     if (!recording) return;
@@ -122,7 +148,7 @@ function SequenceEditor({ slot, onChange }: { slot: Slot; onChange: (patch: Part
       const delayMs = fixedRef.current ? (keyDown ? 50 : 20) : gap;
       stepsRef.current = [...stepsRef.current, { keycode, mods: bit, delayMs, keyDown }];
       onChange({ steps: stepsRef.current });
-      if (stepsRef.current.length >= MAX_SEQ_STEPS) setRecording(false);
+      if (stepsRef.current.length >= maxSteps) setRecording(false);
     };
     const down = (e: KeyboardEvent) => push(e, true);
     const up = (e: KeyboardEvent) => push(e, false);
@@ -135,33 +161,76 @@ function SequenceEditor({ slot, onChange }: { slot: Slot; onChange: (patch: Part
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recording]);
 
-  const setDelay = (i: number, value: number) => {
-    const steps = slot.steps.map((s, k) => (k === i ? { ...s, delayMs: Math.max(0, Math.min(65535, value || 0)) } : s));
-    onChange({ steps });
+  const set = (next: SeqStep[]) => onChange({ steps: next.slice(0, maxSteps) });
+  const setDelay = (i: number, value: number) => set(steps.map((s, k) => (k === i ? { ...s, delayMs: Math.max(0, Math.min(65535, value || 0)) } : s)));
+  const move = (i: number, by: number) => {
+    const j = i + by;
+    if (j < 0 || j >= steps.length) return;
+    const next = [...steps];
+    [next[i], next[j]] = [next[j], next[i]];
+    set(next);
   };
+  const remove = (i: number) => set(steps.filter((_, k) => k !== i));
+  const pressKey = () => {
+    if (!addKey && !addMods) return;
+    set([...steps, { keycode: addKey, mods: addMods, delayMs: 30, keyDown: true }, { keycode: addKey, mods: addMods, delayMs: 30, keyDown: false }]);
+  };
+  const typeText = () => {
+    const chars = [...addText.replace(/\r\n/g, "\n")].map((ch): SeqStep => ({ keycode: ch.codePointAt(0)!, mods: 0, delayMs: 10, keyDown: true, char: true }));
+    if (!chars.length) return;
+    set([...steps, ...chars]);
+    setAddText("");
+  };
+  const full = steps.length >= maxSteps;
 
   return (
     <div className="field">
-      <label>Steps <span className="muted">{slot.steps.length} of {MAX_SEQ_STEPS}</span></label>
+      <label>Steps <span className="muted">{steps.length} of {maxSteps}</span></label>
       <div className="row wrap">
         <button type="button" className={`btn ${recording ? "danger" : "primary"}`} onClick={() => setRecording(!recording)}>
           <Icon name="record" size={14} />
-          {recording ? "Stop recording" : slot.steps.length ? "Record again" : "Record"}
+          {recording ? "Stop recording" : steps.length ? "Record again" : "Record"}
         </button>
         <label className="check">
           <input type="checkbox" checked={fixed} onChange={(e) => setFixed(e.target.checked)} disabled={recording} />
           Even timing (ignore how fast I type)
         </label>
-        {slot.steps.length > 0 && !recording && (
+        {steps.length > 0 && !recording && (
           <button type="button" className="btn ghost" onClick={() => onChange({ steps: [] })}>Clear</button>
         )}
       </div>
       {recording && <p className="help rec">Recording. Type the keys now; every press and release is one step.</p>}
-      {slot.steps.length === 0 && !recording && <p className="help">Press Record, then type the keys you want replayed.</p>}
-      {slot.steps.length > 0 && (
+
+      {!recording && (
+        <div className="step-add">
+          <div className="row wrap">
+            {MODIFIERS.map((m) => (
+              <button key={m.bit} type="button" className={`chip${addMods & m.bit ? " on" : ""}`} onClick={() => setAddMods(addMods ^ m.bit)}>{m.label}</button>
+            ))}
+            <select className="select grow" value={addKey} onChange={(e) => setAddKey(Number(e.target.value))} aria-label="Key to add">
+              <option value={0}>Key…</option>
+              {PICKABLE_KEYS.map((k) => <option key={k.code} value={k.code}>{k.label}</option>)}
+            </select>
+            <button type="button" className="btn" onClick={pressKey} disabled={full || steps.length + 2 > maxSteps || (!addKey && !addMods)}>
+              <Icon name="plus" size={14} />Add key press
+            </button>
+          </div>
+          {chars && (
+            <div className="row">
+              <input className="input grow" value={addText} onChange={(e) => setAddText(e.target.value)} placeholder="Text to type, emoji too 🙂"
+                aria-label="Text to add as steps" onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); typeText(); } }} />
+              <button type="button" className="btn" onClick={typeText} disabled={full || !addText}>
+                <Icon name="plus" size={14} />Add text
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {steps.length > 0 && (
         <ol className="steps">
-          {slot.steps.map((st, i) => (
-            <li key={i} className={st.keyDown ? "down" : "up"}>
+          {steps.map((st, i) => (
+            <li key={i} className={st.char ? "char" : st.keyDown ? "down" : "up"}>
               <span className="step-text">{stepText(st)}</span>
               <span className="step-delay">
                 after
@@ -172,91 +241,336 @@ function SequenceEditor({ slot, onChange }: { slot: Slot; onChange: (patch: Part
                 />
                 ms
               </span>
+              {!recording && (
+                <span className="step-tools">
+                  <button type="button" className="btn ghost icon-only" title="Move up" aria-label={`Move step ${i + 1} up`} disabled={i === 0} onClick={() => move(i, -1)}><Icon name="up" size={13} /></button>
+                  <button type="button" className="btn ghost icon-only" title="Move down" aria-label={`Move step ${i + 1} down`} disabled={i === steps.length - 1} onClick={() => move(i, 1)}><Icon name="down" size={13} /></button>
+                  <button type="button" className="btn ghost icon-only" title="Remove" aria-label={`Remove step ${i + 1}`} onClick={() => remove(i)}><Icon name="close" size={13} /></button>
+                </span>
+              )}
             </li>
           ))}
         </ol>
+      )}
+      {steps.some((s) => s.keyDown && !s.char) && !steps.some((s) => !s.keyDown && !s.char) && (
+        <p className="help warn">Every key pressed here stays down until the end of the sequence. Add its release too if you need it earlier.</p>
       )}
     </div>
   );
 }
 
+// ------------------------------------------------------------------ text
+function TextEditor({ action, onChange }: { action: KeyAction; onChange: ActionPatch }) {
+  const bytes = new TextEncoder().encode(action.text).length;
+  const special = [...action.text].some((ch) => ch.codePointAt(0)! > 0x7e);
+  return (
+    <div className="field">
+      <label htmlFor="key-text">Text <span className="muted">{bytes} of {MAX_TEXT_BYTES} bytes</span></label>
+      <textarea
+        id="key-text" className="input textarea" rows={3} value={action.text} spellCheck={false}
+        onChange={(e) => {
+          let t = e.target.value.replace(/\r\n/g, "\n");
+          while (new TextEncoder().encode(t).length > MAX_TEXT_BYTES) t = [...t].slice(0, -1).join("");
+          onChange({ text: t });
+        }}
+        placeholder="Best regards, Anna 👋"
+      />
+      {special && (
+        <p className="help">
+          Accented letters and emoji: typed by this app when the pad is on USB and the app is running. Without the app the pad uses
+          the method set on the pad (Settings, Other characters): Windows, Linux or macOS input codes.
+        </p>
+      )}
+      <p className="help">Plain letters are typed as on a US keyboard layout. A new line presses Enter.</p>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ web request (sent by the pad over Wi-Fi)
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+
+function WebEditor({ action, onChange }: { action: KeyAction; onChange: ActionPatch }) {
+  const w = action.web ?? emptyWeb();
+  const set = (patch: Partial<typeof w>) => onChange({ web: { ...w, ...patch } });
+  const bytes = new TextEncoder().encode(webSpec(w)).length;
+  const [result, setResult] = useState("");
+  const test = async () => {
+    if (!window.native) { setResult("Testing works in the desktop app."); return; }
+    setResult("Sending…");
+    const r = await window.native.runAction({ kind: "web", target: w.url, args: w.method, headers: w.headers, body: w.body });
+    setResult(r.ok ? r.message ?? "Sent." : r.error ?? "That did not work.");
+  };
+  return (
+    <div className="field">
+      <label>Request <span className={`muted${bytes > MAX_WEB_BYTES ? " bad" : ""}`}>{bytes} of {MAX_WEB_BYTES} bytes</span></label>
+      <div className="row">
+        <select className="select" value={w.method} onChange={(e) => set({ method: e.target.value })} aria-label="Method">
+          {METHODS.map((m) => <option key={m}>{m}</option>)}
+        </select>
+        <input className="input grow" value={w.url} spellCheck={false} placeholder="http://192.168.1.20/api/lights/toggle"
+          onChange={(e) => set({ url: e.target.value.trim() })} aria-label="Address (URL)" />
+      </div>
+      <textarea className="input textarea mono" rows={2} value={w.headers} spellCheck={false}
+        placeholder={"Headers, one per line\nAuthorization: Bearer …"} onChange={(e) => set({ headers: e.target.value })} aria-label="Headers" />
+      {w.method !== "GET" && (
+        <textarea className="input textarea mono" rows={3} value={w.body} spellCheck={false}
+          placeholder={'Body, for example {"entity_id": "light.desk"}'} onChange={(e) => set({ body: e.target.value })} aria-label="Body" />
+      )}
+      <div className="row">
+        <button type="button" className="btn" onClick={test} disabled={!/^https?:\/\//.test(w.url)}>Test from this PC</button>
+        <span className="muted">{result}</span>
+      </div>
+      <p className="help">
+        The pad sends this by itself over Wi-Fi when the key is pressed, and shows the answer's status code. HTTPS is encrypted,
+        but the pad cannot check the server's certificate. Headers such as tokens are stored on the pad.
+      </p>
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ PC action
+const PC_KINDS: [PcAction["kind"], string][] = [
+  ["open", "Program or file"], ["url", "Website"], ["command", "Command"], ["audio-output", "Speakers"],
+  ["mic-mute", "Microphone"], ["app-volume", "App volume"], ["web", "Web request"],
+];
+
 export function ActionEditor({ action, onChange }: { action: PcAction | undefined; onChange: (a: PcAction) => void }) {
   const a: PcAction = action ?? { kind: "open", target: "", args: "" };
   const [result, setResult] = useState<string>("");
+  const [outputs, setOutputs] = useState<{ id: string; name: string; isDefault: boolean }[] | null>(null);
   const set = (patch: Partial<PcAction>) => { setResult(""); onChange({ ...a, ...patch }); };
   const test = async () => {
     if (!window.native) { setResult("Actions only run in the desktop app."); return; }
     const r = await window.native.runAction(a);
-    setResult(r.ok ? "Started." : r.error ?? "That did not work.");
+    setResult(r.ok ? r.message ?? "Done." : r.error ?? "That did not work.");
   };
   const browse = async () => {
     const file = await window.native?.pickFile();
     if (file) set({ target: file });
   };
+  useEffect(() => {
+    if (a.kind !== "audio-output" || outputs || !window.native?.audioOutputs) return;
+    window.native.audioOutputs().then(setOutputs).catch(() => setOutputs([]));
+  }, [a.kind, outputs]);
+
+  const testable = a.kind === "mic-mute" || a.kind === "audio-output" || !!a.target.trim();
   return (
     <div className="action-editor">
-      <div className="segmented small">
-        {([["open", "Program or file"], ["url", "Website"], ["command", "Command"]] as const).map(([k, label]) => (
-          <button key={k} type="button" className={a.kind === k ? "on" : ""} onClick={() => set({ kind: k })}>{label}</button>
+      <div className="segmented small wrap">
+        {PC_KINDS.map(([k, label]) => (
+          <button key={k} type="button" className={a.kind === k ? "on" : ""}
+            onClick={() => set({ kind: k, ...(k === "mic-mute" ? { target: "toggle" } : k === "web" ? { args: "GET" } : {}) })}>{label}</button>
         ))}
       </div>
-      <div className="row">
-        <input
-          className="input grow" value={a.target} spellCheck={false}
-          placeholder={a.kind === "url" ? "https://example.com" : a.kind === "command" ? "notepad.exe C:\\notes.txt" : "C:\\Program Files\\App\\app.exe"}
-          onChange={(e) => set({ target: e.target.value })}
-          aria-label="Target"
-        />
-        {a.kind === "open" && window.native && <button type="button" className="btn" onClick={browse}>Browse…</button>}
-      </div>
-      {a.kind === "open" && (
-        <input className="input" value={a.args} placeholder="Arguments (optional)" spellCheck={false}
-          onChange={(e) => set({ args: e.target.value })} aria-label="Arguments" />
+
+      {(a.kind === "open" || a.kind === "url" || a.kind === "command") && (
+        <>
+          <div className="row">
+            <input
+              className="input grow" value={a.target} spellCheck={false}
+              placeholder={a.kind === "url" ? "https://example.com" : a.kind === "command" ? "notepad.exe C:\\notes.txt" : "C:\\Program Files\\App\\app.exe"}
+              onChange={(e) => set({ target: e.target.value })}
+              aria-label="Target"
+            />
+            {a.kind === "open" && window.native && <button type="button" className="btn" onClick={browse}>Browse…</button>}
+          </div>
+          {a.kind === "open" && (
+            <input className="input" value={a.args} placeholder="Arguments (optional)" spellCheck={false}
+              onChange={(e) => set({ args: e.target.value })} aria-label="Arguments" />
+          )}
+        </>
       )}
+
+      {a.kind === "audio-output" && (
+        <>
+          <select className="select" value={a.target} onChange={(e) => set({ target: e.target.value })} aria-label="Speakers">
+            <option value="">Next one each press (cycle through all)</option>
+            {(outputs ?? []).map((o) => <option key={o.id} value={o.name}>{o.name}{o.isDefault ? " (now)" : ""}</option>)}
+            {a.target && outputs && !outputs.some((o) => o.name === a.target) && <option value={a.target}>{a.target} (not connected)</option>}
+          </select>
+          <p className="help">Makes these the default speakers or headphones for every program.</p>
+        </>
+      )}
+
+      {a.kind === "mic-mute" && (
+        <div className="segmented small">
+          {([["toggle", "Mute / unmute"], ["on", "Mute"], ["off", "Unmute"]] as const).map(([k, label]) => (
+            <button key={k} type="button" className={a.target === k ? "on" : ""} onClick={() => set({ target: k })}>{label}</button>
+          ))}
+        </div>
+      )}
+
+      {a.kind === "app-volume" && (
+        <>
+          <div className="row">
+            <input className="input grow" value={a.target} spellCheck={false} placeholder="Program, for example spotify.exe"
+              onChange={(e) => set({ target: e.target.value })} aria-label="Program" />
+            <select className="select" value={a.args || "+10"} onChange={(e) => set({ args: e.target.value })} aria-label="Change">
+              {["+5", "+10", "+20", "-5", "-10", "-20", "0", "25", "50", "75", "100", "mute"].map((v) => (
+                <option key={v} value={v}>{v === "mute" ? "Mute / unmute" : /^[+-]/.test(v) ? `${v} %` : `Set to ${v} %`}</option>
+              ))}
+            </select>
+          </div>
+          <p className="help">Changes one program's own volume in the Windows volume mixer. The program must be playing sound.</p>
+        </>
+      )}
+
+      {a.kind === "web" && (
+        <>
+          <div className="row">
+            <select className="select" value={a.args || "GET"} onChange={(e) => set({ args: e.target.value })} aria-label="Method">
+              {METHODS.map((m) => <option key={m}>{m}</option>)}
+            </select>
+            <input className="input grow" value={a.target} spellCheck={false} placeholder="https://example.com/webhook"
+              onChange={(e) => set({ target: e.target.value.trim() })} aria-label="Address (URL)" />
+          </div>
+          <textarea className="input textarea mono" rows={2} value={a.headers ?? ""} spellCheck={false} placeholder="Headers, one per line"
+            onChange={(e) => set({ headers: e.target.value })} aria-label="Headers" />
+          {(a.args || "GET") !== "GET" && (
+            <textarea className="input textarea mono" rows={3} value={a.body ?? ""} spellCheck={false} placeholder="Body"
+              onChange={(e) => set({ body: e.target.value })} aria-label="Body" />
+          )}
+          <p className="help">Sent by this PC. For requests without the PC, use the Web request kind (the pad's own Wi-Fi).</p>
+        </>
+      )}
+
       <div className="row">
-        <button type="button" className="btn" onClick={test} disabled={!a.target.trim()}>Test</button>
+        <button type="button" className="btn" onClick={test} disabled={!testable}>Test</button>
         <span className="muted">{result}</span>
       </div>
     </div>
   );
 }
 
-// ------------------------------------------------------------------ image
-function ImagePicker({ slot, onChange, onError }: { slot: Slot; onChange: (patch: Partial<Slot>) => void; onError: (m: string) => void }) {
-  const input = useRef<HTMLInputElement>(null);
-  const [over, setOver] = useState(false);
-  const take = async (file: File | undefined) => {
-    if (!file) return;
-    try {
-      onChange({ image: await fileToButtonImage(file), deviceHasImage: false });
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "That image could not be read.");
-    }
+// ------------------------------------------------------------------ one action: its kind and settings
+interface ActionFieldsProps {
+  action: KeyAction;
+  onChange: (a: KeyAction) => void;
+  page: number;
+  pageCounts: number[];
+  actions: ActionMap;
+  onActionChange: (event: string, action: PcAction) => void;
+  keys2: boolean;
+  maxSteps: number;
+}
+
+function ActionFields({ action, onChange, page, pageCounts, actions, onActionChange, keys2, maxSteps }: ActionFieldsProps) {
+  const kind = slotKind(action);
+  const shown: Kind = kind === "empty" ? "shortcut" : kind;
+  const patch: ActionPatch = (p) => onChange({ ...action, ...p });
+  const otherPage = pageCounts.findIndex((n, p) => n > 0 && p !== page);
+
+  const setKind = (k: Kind) => {
+    if (k === shown) return;
+    const fresh = emptyAction();
+    if (k === "shortcut") onChange({ ...fresh, mods: action.mods, keys: padKeys(action.keys.filter((c) => c && !isMediaKey(c))) });
+    else if (k === "media") onChange({ ...fresh, keys: padKeys([MEDIA_KEYS[0].code]) });
+    else if (k === "sequence") onChange({ ...fresh, type: "SEQ", steps: action.steps });
+    else if (k === "text") onChange({ ...fresh, type: "TXT", text: action.text });
+    else if (k === "web") onChange({ ...fresh, type: "WEB", web: action.web ?? emptyWeb() });
+    else if (k === "action") onChange({ ...fresh, type: "CDC", event: slotKind(action) === "action" ? action.event : "" });
+    else if (k === "lock") onChange({ ...fresh, type: "CDC", event: LOCK_EVENT });
+    else onChange({ ...fresh, type: "CDC", event: `PAGE:${otherPage >= 0 ? otherPage : 0}` });
+  };
+  const info = KINDS.find((k) => k.kind === shown)!;
+
+  return (
+    <>
+      <div className="field">
+        <label>What it does</label>
+        <div className="kinds" role="radiogroup" aria-label="What the key does">
+          {KINDS.map((k) => (
+            <button key={k.kind} type="button" role="radio" aria-checked={shown === k.kind}
+              className={shown === k.kind ? "kind on" : "kind"} onClick={() => setKind(k.kind)}>
+              <Icon name={k.kind} size={18} />
+              <span>{k.label}</span>
+            </button>
+          ))}
+        </div>
+        <p className="help">{info.hint}</p>
+        {info.newFirmware && !keys2 && <p className="help warn">Needs pad firmware 2.9 or later. Update it under Pad & app.</p>}
+      </div>
+
+      {shown === "shortcut" && <KeyCapture action={action} onChange={patch} />}
+
+      {shown === "media" && (
+        <div className="field">
+          <label htmlFor="slot-media">Media key</label>
+          <select id="slot-media" className="select" value={action.keys[0]} onChange={(e) => patch({ keys: padKeys([Number(e.target.value)]), mods: 0 })}>
+            {MEDIA_KEYS.map((m) => <option key={m.code} value={m.code}>{m.label}</option>)}
+          </select>
+        </div>
+      )}
+
+      {shown === "sequence" && <SequenceEditor action={action} onChange={patch} maxSteps={maxSteps} chars={keys2} />}
+      {shown === "text" && <TextEditor action={action} onChange={patch} />}
+      {shown === "web" && <WebEditor action={action} onChange={patch} />}
+
+      {shown === "action" && (
+        <div className="field">
+          <label htmlFor="slot-event">Action name</label>
+          <input
+            id="slot-event" className="input" value={action.event} spellCheck={false} placeholder="for example open-editor"
+            onChange={(e) => patch({ event: sanitizeEvent(e.target.value).replace(/^PAGE:/i, "").replace(/^LOCK$/, "LOCK_") })}
+          />
+          <p className="help">The pad sends this name to the PC. Keys with the same name share one action.</p>
+          {action.event.trim() && (
+            <>
+              <label>What the PC does</label>
+              <ActionEditor action={actions[action.event]} onChange={(a) => onActionChange(action.event, a)} />
+            </>
+          )}
+        </div>
+      )}
+
+      {shown === "page" && (
+        <div className="field">
+          <label>Go to</label>
+          <div className="segmented">
+            {Array.from({ length: MAX_PAGES }, (_, p) => (
+              <button key={p} type="button" className={action.event === `PAGE:${p}` ? "on" : ""} disabled={pageCounts[p] === 0}
+                onClick={() => patch({ event: `PAGE:${p}` })}>
+                Page {p + 1}
+              </button>
+            ))}
+          </div>
+          <p className="help">Pages without keys cannot be chosen.</p>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ a key's name (emoji become a picture)
+function NameField({ id, label, value, image, onChange, onError }: {
+  id: string; label: string; value: string; image: string | null;
+  onChange: (name: string, image?: string | null) => void; onError: (m: string) => void;
+}) {
+  // the picture this field made from the name last time: replaced as the name changes, a chosen picture is kept
+  const made = useRef<string | null>(null);
+  const change = (raw: string) => {
+    const name = sanitizeLabel(raw);
+    const ownPicture = image && image !== made.current;
+    if (needsPictureLabel(name) && !ownPicture) {
+      try {
+        made.current = textToPicture(name);
+        onChange(name, made.current);
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "The name could not be drawn.");
+        onChange(name);
+      }
+    } else if (!needsPictureLabel(name) && image && image === made.current) {
+      made.current = null;
+      onChange(name, null);
+    } else onChange(name);
   };
   return (
     <div className="field">
-      <label>Picture <span className="muted">optional, replaces the label on the screen</span></label>
-      <div
-        className={`image-drop${over ? " over" : ""}`}
-        onDragOver={(e) => { e.preventDefault(); setOver(true); }}
-        onDragLeave={() => setOver(false)}
-        onDrop={(e) => { e.preventDefault(); setOver(false); void take(e.dataTransfer.files[0]); }}
-      >
-        <div className="image-thumb">
-          {slot.image ? <img src={slot.image} alt="Button picture" width={152} height={92} /> : (
-            <span className="muted">{slot.deviceHasImage ? "On the pad" : "None"}</span>
-          )}
-        </div>
-        <div className="image-actions">
-          <button type="button" className="btn" onClick={() => input.current?.click()}><Icon name="image" size={15} />Choose picture…</button>
-          {(slot.image || slot.deviceHasImage) && (
-            <button type="button" className="btn ghost" onClick={() => onChange({ image: null, deviceHasImage: false })}>Remove</button>
-          )}
-          <span className="help">Or drop a file here. It is cropped to 76 × 46 pixels.</span>
-        </div>
-        <input ref={input} type="file" accept="image/*" hidden onChange={(e) => { void take(e.target.files?.[0]); e.target.value = ""; }} />
-      </div>
+      <label htmlFor={id}>{label}</label>
+      <input id={id} className="input" value={value} spellCheck={false} onChange={(e) => change(e.target.value)} />
+      {needsPictureLabel(value) ? (
+        <p className="help">The pad's font has no emoji or other scripts, so this name is drawn into the key's picture.</p>
+      ) : value.length > 9 ? <p className="help">The screen shows the first 8 characters of a long name.</p> : null}
     </div>
   );
 }
@@ -269,28 +583,19 @@ interface Props {
   active: boolean;          // inside the page's key count
   pageCounts: number[];
   actions: ActionMap;
+  keys2: boolean;           // the pad's firmware has double press, hold, toggles, text and web requests
+  maxSteps: number;
   onChange: (slot: Slot) => void;
   onActionChange: (event: string, action: PcAction) => void;
   onActivate: () => void;
   onError: (message: string) => void;
 }
 
-export function SlotEditor({ slot, index, page, active, pageCounts, actions, onChange, onActionChange, onActivate, onError }: Props) {
-  const kind = slotKind(slot);
-  const shown: Exclude<SlotKind, "empty"> = kind === "empty" ? "shortcut" : kind;
+export function SlotEditor({ slot, index, page, active, pageCounts, actions, keys2, maxSteps, onChange, onActionChange, onActivate, onError }: Props) {
+  const [tab, setTab] = useState<"press" | Variant>("press");
   const patch = (p: Partial<Slot>) => onChange({ ...slot, ...p });
-
-  const setKind = (k: Exclude<SlotKind, "empty">) => {
-    if (k === shown) return;
-    const base = { label: slot.label, image: slot.image, deviceHasImage: slot.deviceHasImage };
-    const fresh = { ...emptySlot(), ...base };
-    if (k === "shortcut") onChange({ ...fresh, mods: slot.mods, keys: padKeys(slot.keys.filter((c) => c && !isMediaKey(c))) });
-    else if (k === "media") onChange({ ...fresh, keys: padKeys([MEDIA_KEYS[0].code]), label: slot.label || "Play" });
-    else if (k === "sequence") onChange({ ...fresh, type: "SEQ", steps: slot.steps });
-    else if (k === "action") onChange({ ...fresh, type: "CDC", event: slotKind(slot) === "action" ? slot.event : "" });
-    else if (k === "lock") onChange({ ...fresh, type: "CDC", event: LOCK_EVENT, label: slot.label || "Lock" });
-    else onChange({ ...fresh, type: "CDC", event: `PAGE:${pageCounts.findIndex((n, p) => n > 0 && p !== page) >= 0 ? pageCounts.findIndex((n, p) => n > 0 && p !== page) : 0}` });
-  };
+  useEffect(() => setTab("press"), [index, page]);
+  useEffect(() => { if (tab === "second" && !slot.toggle) setTab("press"); }, [tab, slot.toggle]);
 
   if (!active) {
     return (
@@ -303,85 +608,80 @@ export function SlotEditor({ slot, index, page, active, pageCounts, actions, onC
     );
   }
 
+  const fieldsProps = { page, pageCounts, actions, onActionChange, keys2, maxSteps };
+  const setPress = (a: KeyAction) => onChange({ ...slot, ...a });
+  const setAlt = (v: Variant, a: KeyAction | null) => onChange({ ...slot, alt: { ...slot.alt, [v]: a } });
+  const tabs = TABS.filter((t) => t.id !== "second" || slot.toggle);
+  const extras = [slot.alt.double && "double press", slot.alt.hold && "hold", slot.toggle && "two states"].filter(Boolean);
+
   return (
     <section className="card editor">
       <header className="editor-head">
         <span className="key-badge">{index + 1}</span>
         <div className="editor-title">
           <h2>{slot.label || `Key ${index + 1}`}</h2>
-          <span className="summary">Page {page + 1} · {slotSummary(slot)}</span>
+          <span className="summary">Page {page + 1} · {slotSummary(slot)}{extras.length ? ` · ${extras.join(", ")}` : ""}</span>
         </div>
       </header>
 
-      <div className="field">
-        <label>What it does</label>
-        <div className="kinds" role="radiogroup" aria-label="What the key does">
-          {KINDS.map((k) => (
-            <button key={k.kind} type="button" role="radio" aria-checked={shown === k.kind}
-              className={shown === k.kind ? "kind on" : "kind"} onClick={() => setKind(k.kind)}>
-              <Icon name={k.kind} size={18} />
-              <span>{k.label}</span>
+      <NameField id="slot-label" label="Name on the screen" value={slot.label} image={slot.image}
+        onChange={(label, image) => patch(image === undefined ? { label } : { label, image, deviceHasImage: false })} onError={onError} />
+
+      <div className="toggle-row">
+        <label className="check">
+          <input type="checkbox" checked={slot.toggle} disabled={!keys2}
+            onChange={(e) => patch({ toggle: e.target.checked, alt: { ...slot.alt, second: e.target.checked ? slot.alt.second ?? emptyAction() : null } })} />
+          Two states (on / off): each press switches, with its own name, picture and action
+        </label>
+        {!keys2 && <p className="help">Double press, hold and two-state keys need pad firmware 2.9 or later.</p>}
+      </div>
+
+      <div className="segmented tabs" role="tablist" aria-label="Ways to press this key">
+        {tabs.map((t) => {
+          const set = t.id === "press" || !!slot.alt[t.id];
+          return (
+            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} className={`${tab === t.id ? "on" : ""}${set ? "" : " unset"}`}
+              disabled={t.id !== "press" && !keys2} onClick={() => setTab(t.id)}>
+              {t.label}{t.id !== "press" && set && t.id !== "second" ? " •" : ""}
             </button>
-          ))}
-        </div>
-        <p className="help">{KINDS.find((k) => k.kind === shown)!.hint}</p>
+          );
+        })}
       </div>
 
-      <div className="field">
-        <label htmlFor="slot-label">Name on the screen</label>
-        <input
-          id="slot-label" className="input" value={slot.label} maxLength={31} spellCheck={false}
-          onChange={(e) => patch({ label: sanitizeLabel(e.target.value) })}
-        />
-        {slot.label.length > 9 && <p className="help">The screen shows the first 8 characters of a long name.</p>}
-      </div>
+      {tab === "press" && <ActionFields action={slot} onChange={setPress} {...fieldsProps} />}
 
-      {shown === "shortcut" && <KeyCapture slot={slot} onChange={patch} />}
-
-      {shown === "media" && (
-        <div className="field">
-          <label htmlFor="slot-media">Media key</label>
-          <select id="slot-media" className="select" value={slot.keys[0]} onChange={(e) => patch({ keys: padKeys([Number(e.target.value)]), mods: 0 })}>
-            {MEDIA_KEYS.map((m) => <option key={m.code} value={m.code}>{m.label}</option>)}
-          </select>
-        </div>
-      )}
-
-      {shown === "sequence" && <SequenceEditor slot={slot} onChange={patch} />}
-
-      {shown === "action" && (
-        <div className="field">
-          <label htmlFor="slot-event">Action name</label>
-          <input
-            id="slot-event" className="input" value={slot.event} spellCheck={false} placeholder="for example open-editor"
-            onChange={(e) => patch({ event: sanitizeEvent(e.target.value).replace(/^PAGE:/i, "").replace(/^LOCK$/, "LOCK_") })}
-          />
-          <p className="help">The pad sends this name to the PC. Keys with the same name share one action.</p>
-          {slot.event.trim() && (
+      {tab !== "press" && (
+        <>
+          <p className="help">{TABS.find((t) => t.id === tab)!.hint}</p>
+          {tab === "second" && (
             <>
-              <label>What the PC does</label>
-              <ActionEditor action={actions[slot.event]} onChange={(a) => onActionChange(slot.event, a)} />
+              <NameField id="slot-label2" label="Name in the second state" value={slot.label2} image={slot.image2}
+                onChange={(label2, image2) => patch(image2 === undefined ? { label2 } : { label2, image2, deviceHasImage2: false })} onError={onError} />
+              <PicturePicker image={slot.image2} onPad={slot.deviceHasImage2} label="Picture in the second state" caption={slot.label2}
+                onChange={(image2) => patch({ image2, deviceHasImage2: false })} onError={onError} />
             </>
           )}
-        </div>
+          {slot.alt[tab] ? (
+            <>
+              <ActionFields action={slot.alt[tab]!} onChange={(a) => setAlt(tab, a)} {...fieldsProps} />
+              {tab !== "second" && (
+                <button type="button" className="btn ghost danger-text" onClick={() => { setAlt(tab, null); }}>
+                  <Icon name="trash" size={15} />Remove the {tab === "double" ? "double press" : "hold"} action
+                </button>
+              )}
+            </>
+          ) : (
+            <button type="button" className="btn primary" onClick={() => setAlt(tab, emptyAction())}>
+              <Icon name="plus" size={15} />Add a {tab === "double" ? "double press" : "hold"} action
+            </button>
+          )}
+        </>
       )}
 
-      {shown === "page" && (
-        <div className="field">
-          <label>Go to</label>
-          <div className="segmented">
-            {Array.from({ length: MAX_PAGES }, (_, p) => (
-              <button key={p} type="button" className={slot.event === `PAGE:${p}` ? "on" : ""} disabled={pageCounts[p] === 0}
-                onClick={() => patch({ event: `PAGE:${p}` })}>
-                Page {p + 1}
-              </button>
-            ))}
-          </div>
-          <p className="help">Pages without keys cannot be chosen.</p>
-        </div>
+      {tab === "press" && (
+        <PicturePicker image={slot.image} onPad={slot.deviceHasImage} label={slot.toggle ? "Picture (first state)" : "Picture"} caption={slot.label}
+          onChange={(image) => patch({ image, deviceHasImage: false })} onError={onError} />
       )}
-
-      <ImagePicker slot={slot} onChange={patch} onError={onError} />
 
       <footer className="editor-foot">
         <button type="button" className="btn ghost danger-text" onClick={() => onChange(emptySlot())}><Icon name="trash" size={15} />Clear this key</button>

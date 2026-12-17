@@ -114,6 +114,12 @@ namespace
     }
 }
 
+void lock::redraw()
+{
+    if (locked())
+        draw();
+}
+
 void lock::begin()
 {
     Preferences prefs;

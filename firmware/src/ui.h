@@ -24,8 +24,14 @@ namespace ui
 
     // Show text in the middle of the top bar for `ms` milliseconds, then the chosen info (clock, ...) returns.
     void message(const char *text, Tone tone, uint32_t ms);
+    // The same with a level bar (0..100) under the text: volume, brightness.
+    void meter(const char *text, int percent, Tone tone, uint32_t ms);
 
-    void activity();                                 // any user input: wake the backlight
+    // Any user input: wakes the backlight. Returns true if the screen was asleep: that input only woke it.
+    bool activity();
+    void sleep();                                    // clock or black screen until the next input (or ui::wake)
+    void wake();                                     // redraws whatever belongs on screen (app::redrawScreen)
+    bool sleeping();
     void applySettings();                            // brightness changed
     void tick();                                     // call every loop
 

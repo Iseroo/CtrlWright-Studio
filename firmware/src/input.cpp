@@ -158,6 +158,25 @@ input::Button input::buttonEvent()
     return e;
 }
 
+bool input::keyHeld(uint8_t index)
+{
+    return index < 9 && keyDown[index];
+}
+
+bool input::buttonHeld()
+{
+    return btnDown;
+}
+
+void input::buttonUsed()
+{
+    if (!btnDown)
+        return;
+    btnLongSent = btnVeryLongSent = true;   // nothing more from this press: no Long, no Click on release
+    if (btnPending == Button::Long || btnPending == Button::Click)
+        btnPending = Button::None;
+}
+
 bool input::anythingHeld()
 {
     if (btnDown)
