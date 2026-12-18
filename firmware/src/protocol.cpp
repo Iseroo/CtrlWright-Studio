@@ -408,10 +408,10 @@ namespace
         else if (cmd == "GET_INFO")
         {
             static const char *modes[] = {"AUTO", "USB", "BLE"};
-            Serial.printf("INFO:FW:%s:USB:%d:BLE:%d:OUT:%s:PROFILE:%d:OTA:1:SLOT:%s:LOCK:%d:PIN:%d:KEYS:2:WIFI:%d:MAXSTEPS:%d\n",
+            Serial.printf("INFO:FW:%s:USB:%d:BLE:%d:OUT:%s:PROFILE:%d:OTA:1:SLOT:%s:LOCK:%d:PIN:%d:KEYS:2:WIFI:%d:MAXSTEPS:%d:BOOTMHZ:%d\n",
                           FW_VERSION, hid::usbReady() ? 1 : 0, hid::bleConnected() ? 1 : 0, modes[(int)hid::mode()],
                           store::activeProfile, fwupdate::runningSlot(), lock::state(), lock::hasPin() ? 1 : 0,
-                          wifi::connected() ? 2 : (settings::wifiEnabled ? 1 : 0), MAX_SEQ_STEPS);
+                          wifi::connected() ? 2 : (settings::wifiEnabled ? 1 : 0), MAX_SEQ_STEPS, fwupdate::bootloaderMhz());
         }
         else if (cmd.startsWith("FW_BEGIN:"))
         {

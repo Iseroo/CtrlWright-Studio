@@ -10,6 +10,7 @@ import {
 } from "./lib/model";
 import { isNewer, readFirmwareFile, type FirmwareFile } from "./lib/firmware";
 import { BleLink } from "./lib/blelink";
+import { checkAndRepair, enterDownloadMode, findDownloadPort, type BootloaderResult } from "./lib/bootloader";
 import { DeviceClient, type DeviceInfo, type LockState, type OutputMode } from "./lib/protocol";
 import { MockTransport, WebSerialTransport, type Transport } from "./lib/transport";
 import type { AppSettings, AppUpdate, AutoRule, Foreground, LatestFirmware, NativePort, PcVolume } from "./native";
@@ -99,6 +100,11 @@ export function App() {
   const [importPlan, setImportPlan] = useState<ImportPlan | null>(null);
   const [backupBusy, setBackupBusy] = useState<string | null>(null);
   const [foreground, setForeground] = useState<Foreground | null>(null);
+  const [bootBusy, setBootBusy] = useState<string | null>(null);     // bootloader check/repair in progress
+  const waiting = useRef(false);                                      // waiting for the pad to restart: no error toasts
+  const repairing = useRef(false);                                    // keeps automatic connecting away meanwhile
+  const [bootChecked, setBootChecked] = useState<number | null>(null);  // speed found by a check (firmware before 2.9.1 cannot report it)
+  const fwFrom = useRef<{ slot: string; version: string; expect: string | null } | null>(null);   // the update under way
 
   const client = useRef<DeviceClient | null>(null);
   const mock = useRef<MockTransport | null>(null);
@@ -309,6 +315,7 @@ export function App() {
       }
     };
     transport.onClose = () => {
+      if (fwPhase.current !== "restarting") setBootChecked(null);   // unplugged: the next pad may be another one
       client.current = null;
       known.current = null;
       profileCache.current.clear();
@@ -324,7 +331,16 @@ export function App() {
       if (fwPhase.current === "restarting") {
         fwPhase.current = "idle";
         setFw({ phase: "idle" });
-        toast("ok", `Update finished: the pad now runs firmware ${info.firmware}.`);
+        // The pad confirms a new firmware only from the other program slot. Same slot (or not the version that was
+        // sent): the pad rejected the new firmware and started the old one again.
+        const from = fwFrom.current;
+        fwFrom.current = null;
+        const took = !from || ((!from.slot || info.slot !== from.slot) && (!from.expect || info.firmware === from.expect));
+        if (took) toast("ok", `Update finished: the pad now runs firmware ${info.firmware}.`);
+        else {
+          toast("error", `The update did not take: the pad went back to firmware ${info.firmware}. Press "Repair bootloader" under Pad & app, then install again.`);
+          note("note", `Firmware update did not take: the pad still runs ${info.firmware} from ${info.slot || "its old slot"}.`);
+        }
       }
       void c.setTime();
       void c.setMedia(media.current);
@@ -335,13 +351,14 @@ export function App() {
       client.current = null;
       known.current = null;
       setConn({ state: "off" });
-      fail(err);
+      if (waiting.current) note("note", err instanceof Error ? err.message : String(err));   // still restarting: try again
+      else fail(err);
     }
   }, [fail, loadFromPad, note, runPcAction, sendPcState, toast]);
 
   const connect = useCallback(async (portId?: string, silent = false) => {
     if (!silent) userOff.current = false;
-    if (client.current || trying.current) return;
+    if (client.current || trying.current || repairing.current) return;
     if (SIMULATE) {
       mock.current = new MockTransport();
       await attach(mock.current);
@@ -663,10 +680,89 @@ export function App() {
       fail(err);
     }
   };
-  const installFirmware = async (file: FirmwareFile | null = fwFile) => {
+  /** Wait until the pad is connected again (after a restart), or give up. */
+  const waitForPad = async (ms: number) => {
+    const end = Date.now() + ms;
+    waiting.current = true;
+    try {
+      while (!client.current && Date.now() < end) {
+        if (!trying.current) void connect(undefined, true);
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    } finally {
+      waiting.current = false;
+    }
+    return client.current;
+  };
+
+  /**
+   * Check the pad's bootloader and rewrite it to 40 MHz if needed (see lib/bootloader.ts). The pad restarts into its
+   * download mode and back, so the connection drops for a few seconds. Returns null if it failed (already reported).
+   */
+  const repairBootloader = async (quiet = false): Promise<BootloaderResult | null> => {
     const c = client.current;
+    if (!c || repairing.current) return null;
+    repairing.current = true;
+    let result: BootloaderResult | null = null;
+    try {
+      await flush();
+      setBootBusy("Restarting the pad into download mode…");
+      if (SIMULATE) {
+        const m = mock.current;
+        result = { mhzBefore: m?.bootMhz ?? 40, repaired: (m?.bootMhz ?? 40) !== 40 };
+        if (m) m.bootMhz = 40;
+        await new Promise((r) => setTimeout(r, 1200));
+      } else {
+        if (!(c.transport instanceof WebSerialTransport)) throw new Error("The bootloader can only be repaired over the USB cable.");
+        const port = c.transport.port;
+        client.current = null;
+        known.current = null;
+        await c.transport.close().catch(() => {});
+        setConn({ state: "off" });
+        await new Promise((r) => setTimeout(r, 300));
+        // Windows sometimes reports the 1200-baud open as failed although the pad got the signal and restarted:
+        // what counts is whether the download mode shows up.
+        let touchError: unknown = null;
+        await enterDownloadMode(port).catch((err) => { touchError = err; });
+        const rom = await findDownloadPort(port, touchError ? 5000 : 12000).catch((err) => { throw touchError ?? err; });
+        result = await checkAndRepair(rom, setBootBusy);
+      }
+      setBootChecked(result.repaired ? 40 : result.mhzBefore);
+      note("note", result.repaired
+        ? `Bootloader repaired: it read the flash at ${result.mhzBefore} MHz, now at 40 MHz.`
+        : `Bootloader checked: it already reads the flash at ${result.mhzBefore} MHz.`);
+    } catch (err) {
+      fail(err instanceof Error ? new Error(`Bootloader repair: ${err.message}`) : err);
+    } finally {
+      repairing.current = false;
+      userOff.current = false;
+    }
+    setBootBusy("Waiting for the pad to restart…");
+    const back = await waitForPad(20000);
+    if (back) {
+      const fresh = await back.info().catch(() => null);      // shows the new bootloader speed
+      if (fresh) setConn((cur) => (cur.state === "on" ? { ...cur, info: fresh } : cur));
+    }
+    setBootBusy(null);
+    if (!back) toast("info", "The pad has not come back yet. Unplug it and plug it back in.");
+    else if (result && !quiet) toast("ok", result.repaired ? "The bootloader is repaired. Firmware updates will start reliably now." : "The bootloader is fine; nothing was changed.");
+    return back ? result : null;
+  };
+
+  const installFirmware = async (file: FirmwareFile | null = fwFile) => {
+    let c = client.current;
     if (!c || !file || conn.state !== "on") return;
     try {
+      // A bootloader at 80 MHz can reject the new firmware and go back to the old one: fix it first (once).
+      const current = await c.info();
+      if ((current.bootMhz ?? bootChecked) !== 40) {
+        toast("info", "Checking the pad's bootloader before the update…");
+        const checked = await repairBootloader(true);
+        c = client.current;
+        if (!checked || !c) throw new Error("The update was not started because the bootloader check did not finish. Try again.");
+      }
+      const before = await c.info();
+      fwFrom.current = { slot: before.slot, version: before.firmware, expect: file.version ?? null };
       await flush();                                   // the pad must not miss an edit when it restarts
       setFwState({ phase: "sending", done: 0, total: file.bytes.length });
       const started = Date.now();
@@ -697,7 +793,7 @@ export function App() {
       const bytes = await native.downloadFirmware(fwOffer.url);
       const file = await readFirmwareFile(new File([bytes], `firmware-${fwOffer.version}.bin`));
       if (file.md5 !== fwOffer.md5) throw new Error("The downloaded firmware does not match its checksum. Nothing was installed; try again later.");
-      await installFirmware(file);
+      await installFirmware({ ...file, version: fwOffer.version });
     } catch (err) {
       fail(err);
     }
@@ -749,6 +845,7 @@ export function App() {
     profile.slots.map((s, i) => (actionsOf(s).some((a) => a.type === "CDC" && a.event === name) ? `page ${Math.floor(i / 9) + 1} key ${(i % 9) + 1}` : "")).filter(Boolean);
 
   const info = conn.state === "on" ? conn.info : null;
+  const bootMhz = info ? info.bootMhz ?? bootChecked : null;   // the pad's report, or what a check found
   const legacy = info?.firmware === "legacy";
   const busy = conn.state === "connecting" || conn.state === "loading";
   const syncLook = !connected ? "idle" : sync === "error" ? "bad" : sync === "synced" ? "ok" : "busy";
@@ -1022,7 +1119,7 @@ export function App() {
                           {fwOffer.release.startsWith("fw-") ? "Published on GitHub as a firmware release." : `Published with CtrlWright Studio ${fwOffer.release.replace(/^v/, "")} on GitHub.`}
                         </span>
                       </div>
-                      <button type="button" className="btn primary" disabled={fw.phase !== "idle"} onClick={() => void installOfferedFirmware()}>
+                      <button type="button" className="btn primary" disabled={fw.phase !== "idle" || !!bootBusy} onClick={() => void installOfferedFirmware()}>
                         <Icon name="send" size={15} />Download and install
                       </button>
                     </div>
@@ -1039,11 +1136,24 @@ export function App() {
                       <dt>Checksum (MD5)</dt><dd><code>{fwFile.md5}</code></dd>
                     </dl>
                   )}
+                  <p className="help">
+                    <b>Bootloader:</b>{" "}
+                    {bootMhz === 40 ? "reads the flash at 40 MHz. Good."
+                      : bootMhz ? `reads the flash at ${bootMhz} MHz. With some firmware this pad then fails to start the new firmware and goes back to the old one.`
+                      : "not checked yet (firmware before 2.9.1 cannot report it)."}
+                    {bootMhz !== 40 && " Repair rewrites it to 40 MHz over this cable in a few seconds; keys and settings stay. Installing firmware does this first by itself."}
+                  </p>
+                  {bootBusy && <p className="help"><Icon name="spinner" size={14} className="spin" /> {bootBusy}</p>}
                   <div className="row wrap">
+                    {bootMhz !== 40 && (
+                      <button type="button" className="btn" disabled={fw.phase !== "idle" || !!bootBusy} onClick={() => void repairBootloader()}>
+                        <Icon name="chip" size={15} />{bootMhz ? "Repair bootloader" : "Check bootloader"}
+                      </button>
+                    )}
                     <button type="button" className="btn" disabled={fw.phase !== "idle"} onClick={() => fwInput.current?.click()}>
                       <Icon name="open" size={15} />{fwFile ? "Choose another file…" : "Choose firmware file…"}
                     </button>
-                    <button type="button" className="btn primary" disabled={!fwFile || fw.phase !== "idle"} onClick={() => void installFirmware()}>
+                    <button type="button" className="btn primary" disabled={!fwFile || fw.phase !== "idle" || !!bootBusy} onClick={() => void installFirmware()}>
                       <Icon name="send" size={15} />Install on the pad
                     </button>
                     <input ref={fwInput} type="file" accept=".bin" hidden

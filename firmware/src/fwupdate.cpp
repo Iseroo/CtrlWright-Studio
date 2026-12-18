@@ -15,6 +15,7 @@
 #include <Arduino.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
+#include <esp_spi_flash.h>
 #include "app.h"
 #include "settings.h"
 #include "ui.h"
@@ -185,4 +186,19 @@ const char *fwupdate::runningSlot()
 {
     const esp_partition_t *p = esp_ota_get_running_partition();
     return p ? p->label : "?";
+}
+
+int fwupdate::bootloaderMhz()
+{
+    uint8_t head[4];
+    if (spi_flash_read(0, head, sizeof(head)) != ESP_OK || head[0] != 0xE9)
+        return 0;
+    switch (head[3] & 0x0F)                // low half of byte 3: SPI flash speed
+    {
+    case 0x0: return 40;
+    case 0x1: return 26;
+    case 0x2: return 20;
+    case 0xF: return 80;
+    default: return 0;
+    }
 }

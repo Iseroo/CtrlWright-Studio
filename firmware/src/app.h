@@ -71,6 +71,9 @@ namespace fwupdate
     void abort();
     void tick();                // call every loop: time-outs and confirming a freshly installed firmware
     const char *runningSlot();  // "app0" or "app1"
+    // Flash speed in the bootloader's header (MHz), 0 if unreadable. At 80 MHz this board's bootloader gets read errors
+    // with some firmware images and rejects them; CtrlWright Studio rewrites it to 40 MHz over USB.
+    int bootloaderMhz();
 }
 
 namespace menu

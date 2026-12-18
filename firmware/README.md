@@ -18,6 +18,16 @@ No buttons needed. When a GitHub release has newer firmware (an app release, or 
 - Keys, pictures, profiles and settings are kept.
 - Serial commands: `FW_BEGIN:<bytes>:<md5>`, `FW_DATA:<base64>`, `FW_END`, `FW_ABORT` (see `src/fwupdate.cpp`).
 
+**If an update goes back to the old firmware, or the pad stays blank for minutes after an update or a restart:**
+the pad's bootloader still reads the flash at 80 MHz. On this board that gives read errors with some firmware
+images (2.9.0 is one), so the bootloader rejects the new firmware and retries. Pads flashed over the cable before
+2.9.1 have that bootloader. CtrlWright Studio 1.9.1 and later fix it: **Pad & app → Firmware update → Repair
+bootloader** (and every firmware install checks it first) restarts the pad into its download mode, rewrites only the
+bootloader's header to 40 MHz, checks it and restarts the pad. Keys and settings stay. Firmware 2.9.1 and later report
+the bootloader's speed to the app (`BOOTMHZ` in `GET_INFO`). Flashing over the cable (below) also writes a 40 MHz
+bootloader now (`tools/bootloader_40m.py`). The firmware image keeps its 80 MHz header: with 40 MHz there the firmware
+hangs on its first flash write.
+
 ## Build and flash with the cable (first install of 2.5.0, or to rescue the pad)
 
 ```bash

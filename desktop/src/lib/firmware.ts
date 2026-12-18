@@ -8,6 +8,7 @@ export interface FirmwareFile {
   name: string;
   bytes: Uint8Array;
   md5: string;
+  version?: string;      // known for a release download; a file chosen by hand has none
 }
 
 /** Check that a file is an ESP32-S3 application image that fits a program slot. Throws a readable error. */

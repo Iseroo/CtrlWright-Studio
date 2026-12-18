@@ -20,7 +20,7 @@ export class WebSerialTransport implements Transport {
   private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
   private closing = false;
 
-  constructor(private port: SerialPort, readonly name: string) {}
+  constructor(readonly port: SerialPort, readonly name: string) {}
 
   async open() {
     await this.port.open({ baudRate: 115200, bufferSize: 16384 });
@@ -64,6 +64,7 @@ export class WebSerialTransport implements Transport {
     if (this.closing) return;
     this.closing = true;
     try { await this.reader?.cancel(); } catch { /* ignore */ }
+    try { this.reader?.releaseLock(); } catch { /* ignore */ }      // a locked stream would make close() fail
     try { this.writer?.releaseLock(); } catch { /* ignore */ }
     try { await this.port.close(); } catch { /* ignore */ }
   }
@@ -108,6 +109,8 @@ function mockProfile(name: string): MockProfile {
 const SIM_STEPS = 64;
 
 /** Behaves like firmware 2.9 as far as the serial protocol goes. */
+let simSlot = "app0";        // the simulated pad's running program slot; an update switches it, as on the real pad
+
 export class MockTransport implements Transport {
   readonly name = "Simulated pad";
   onLine: (line: string) => void = () => {};
@@ -116,6 +119,8 @@ export class MockTransport implements Transport {
   private active = 0;
   private page = 0;
   private out = "AUTO";
+  /** Bootloader flash speed the simulated pad reports; the app's repair sets it to 40 (development only). */
+  bootMhz = 80;
   private img: { slot: number; second: boolean; data: string } | null = null;
   private fw: { size: number; got: number } | null = null;
   private open_ = false;
@@ -161,8 +166,8 @@ export class MockTransport implements Transport {
     const variantOk = (v: number) => Number.isInteger(v) && v >= 0 && v < 4;
     if (line === "PING") return this.reply("PONG");
     if (line === "GET_INFO") {
-      return this.reply(`INFO:FW:2.9.0-sim:USB:1:BLE:0:OUT:${this.out}:PROFILE:${this.active}:OTA:1:SLOT:app0:LOCK:${this.lock}:PIN:${this.pin ? 1 : 0}` +
-        `:KEYS:2:WIFI:${this.wifi.connected ? 2 : this.wifi.on ? 1 : 0}:MAXSTEPS:${SIM_STEPS}`);
+      return this.reply(`INFO:FW:2.9.0-sim:USB:1:BLE:0:OUT:${this.out}:PROFILE:${this.active}:OTA:1:SLOT:${simSlot}:LOCK:${this.lock}:PIN:${this.pin ? 1 : 0}` +
+        `:KEYS:2:WIFI:${this.wifi.connected ? 2 : this.wifi.on ? 1 : 0}:MAXSTEPS:${SIM_STEPS}:BOOTMHZ:${this.bootMhz}`);
     }
     if (line === "LOCK") {
       if (!this.pin) return this.reply("ERR:NO_PIN");
@@ -213,6 +218,7 @@ export class MockTransport implements Transport {
     if (line === "FW_END") {
       if (!this.fw || this.fw.got !== this.fw.size) return this.reply("ERR:FW:SHORT");
       this.fw = null;
+      simSlot = simSlot === "app0" ? "app1" : "app0";
       this.reply("ACK:FW_END");
       setTimeout(() => { this.open_ = false; this.onClose(); }, 300);     // the pad restarts
       return;

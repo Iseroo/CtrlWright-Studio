@@ -1,7 +1,7 @@
 {
   "name": "ctrlwright-studio",
   "productName": "CtrlWright Studio",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Configuration and companion app for the CtrlWright",
   "author": "DIY",
   "private": true,
@@ -63,7 +63,8 @@
     "vite": "^8.3.8"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "esptool-js": "^0.7.1"
   },
   "repository": {
     "type": "git",

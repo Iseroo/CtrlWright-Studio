@@ -23,6 +23,8 @@ export interface DeviceInfo {
   keys2: boolean;        // double press, hold, toggle keys, texts, web requests, PC sleep (2.9.0 and later)
   wifi: "off" | "on" | "connected" | null;   // null: the firmware has no Wi-Fi
   maxSteps: number;
+  slot: string;          // program slot it runs from ("app0", "app1"; "" before 2.5.0)
+  bootMhz: number | null; // flash speed in the bootloader's header (2.9.1 and later; null: unknown). 80 can fail to start firmware.
 }
 
 export interface WifiState { enabled: boolean; connected: boolean; ssid: string; ip: string; rssi: number }
@@ -156,12 +158,13 @@ export class DeviceClient {
         lock: LOCK_STATES[Number(v.LOCK)] ?? "none", pin: v.PIN === "1", lockable: v.LOCK !== undefined,
         keys2: this.keys2, wifi: v.WIFI === undefined ? null : (["off", "on", "connected"] as const)[Number(v.WIFI)] ?? "off",
         maxSteps: Number(v.MAXSTEPS) || OLD_MAX_SEQ_STEPS,
+        slot: v.SLOT ?? "", bootMhz: v.BOOTMHZ === undefined ? null : Number(v.BOOTMHZ) || null,
       };
     } catch {
       this.keys2 = false;
       return {
         firmware: "legacy", usb: true, ble: false, output: "USB", profile: 0, ota: false, lock: "none", pin: false, lockable: false,
-        keys2: false, wifi: null, maxSteps: OLD_MAX_SEQ_STEPS,
+        keys2: false, wifi: null, maxSteps: OLD_MAX_SEQ_STEPS, slot: "", bootMhz: null,
       };
     }
   }
