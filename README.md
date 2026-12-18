@@ -2,7 +2,7 @@
 
 A DIY macro keyboard with nine mechanical keys, a 1.3" colour screen and a push-button knob, plus the **CtrlWright Studio** desktop app for setting it up. Each key can send a shortcut, a media key, a recorded key sequence or a command for the PC to run. The screen shows what every key does.
 
-![CtrlWright Studio with a key selected](docs/images/app.png)
+![CtrlWright Studio: a two-state Wi-Fi key that turns a lamp on and off](docs/images/app.png)
 
 | Board (top) | Board (bottom) |
 |---|---|
@@ -115,6 +115,12 @@ Build the app (see below), plug the pad in, open CtrlWright Studio and press **C
 
 - **Pad & app → Firmware update** installs a new `firmware.bin`.
 - **Pad & app → Backup** saves a profile, its pictures and its PC actions to a file.
+
+| PC actions | Key pictures |
+|---|---|
+| ![PC actions: open a website, mute the microphone, switch the speakers](docs/images/app-pc-actions.png) | ![Picture picker with the icon library](docs/images/app-icons.png) |
+
+![Firmware update, bootloader repair, backup and Wi-Fi under Pad & app](docs/images/app-firmware.png)
 
 ## Building from source
 
